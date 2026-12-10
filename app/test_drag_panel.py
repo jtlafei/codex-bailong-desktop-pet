@@ -91,12 +91,25 @@ class DragPanelTests(unittest.TestCase):
         self.prepare('auto',expanded=True);p=self.pet;b=p.bubble
         area=p.screen().availableGeometry();origin=p.frameGeometry().center()
         press=SimpleNamespace(button=lambda:Qt.MouseButton.LeftButton,globalPosition=lambda:QPointF(origin))
-        target=origin+QPoint(area.left()-p.x(),0)
+        target=origin+QPoint(area.left()-p.x()-16,0)
         move=SimpleNamespace(buttons=lambda:Qt.MouseButton.LeftButton,globalPosition=lambda:QPointF(target))
         p.mousePressEvent(press);p.mouseMoveEvent(move);p.mouseReleaseEvent(press);self.settle()
         self.assertTrue(p.edge_dock.active);self.assertTrue(b.is_minimal())
         now=max(time.monotonic(),b._manual_grace_until+.1);b.last_task_update=now;b.evaluate_mode(now)
         self.settle();self.assertTrue(b.is_minimal(),'Fresh task must not reopen a docked compact surface')
+    def test_normal_release_stays_upright_at_all_edges(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QPointF,Qt
+        p=self.pet;area=p.screen().availableGeometry()
+        center=area.center()-p.rect().center()
+        for edge in (QPoint(area.left(),center.y()),QPoint(area.right()-p.width()+1,center.y()),
+                     QPoint(center.x(),area.top()),QPoint(center.x(),area.bottom()-p.height()+1)):
+            p.move(center)
+            origin=p.frameGeometry().center();target=origin+edge-p.pos()
+            press=SimpleNamespace(button=lambda:Qt.MouseButton.LeftButton,globalPosition=lambda:QPointF(origin))
+            move=SimpleNamespace(buttons=lambda:Qt.MouseButton.LeftButton,globalPosition=lambda:QPointF(target))
+            p.mousePressEvent(press);p.mouseMoveEvent(move);p.mouseReleaseEvent(press);self.settle()
+            self.assertEqual(p.pos(),edge);self.assertFalse(p.edge_dock.active)
     def test_edge_compact_policy_overrides_idle_auto_decisions_without_changing_preference(self):
         import time
         for mode in ('auto','mini','minimal'):

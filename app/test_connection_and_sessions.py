@@ -57,6 +57,20 @@ class ReadReceiptTests(unittest.TestCase):
             db.execute('CREATE TABLE threads(id TEXT,name TEXT,title TEXT,has_user_event INTEGER,archived INTEGER,agent_path TEXT)')
             db.executemany('INSERT INTO threads VALUES(?,?,?,?,?,?)',[('a','会话 A','初始请求',0,0,None),('b','会话 B','',0,0,None),('internal','','',0,0,None)])
         db.close();active=active_conversations(self.home);self.assertEqual([x['session'] for x in active],['a']);self.assertEqual(active[0]['active'],1)
+    def test_active_history_skips_missing_rollout_without_expiring_silent_work(self):
+        from contextlib import closing
+        from session_read_state import active_conversations
+        live=self.home/'existing.jsonl';live.write_text('{}\n',encoding='utf-8')
+        with closing(sqlite3.connect(self.home/'thread_history_1.sqlite')) as db,db:
+            db.execute('CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,status TEXT,rollout_ordinal INTEGER)')
+            db.executemany('INSERT INTO thread_turns VALUES(?,?,?,?)',[
+                ('gone','old-task','inProgress',1),('live','open-task','inProgress',1)])
+        with closing(sqlite3.connect(self.home/'state_5.sqlite')) as db,db:
+            db.execute('CREATE TABLE threads(id TEXT,name TEXT,title TEXT,has_user_event INTEGER,archived INTEGER,agent_path TEXT,rollout_path TEXT)')
+            db.executemany('INSERT INTO threads VALUES(?,?,?,?,?,?,?)',[
+                ('gone','旧任务','',1,0,None,str(self.home/'missing.jsonl')),('live','当前任务','',1,0,None,str(live))])
+        active=active_conversations(self.home)
+        self.assertEqual([(x['session'],x['active']) for x in active],[('live',1)])
 
 class RosterTests(unittest.TestCase):
     def test_unread_completion_and_running_conversation_take_one_slot_each(self):

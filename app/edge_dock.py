@@ -1,5 +1,6 @@
 """Manual edge peeking on the existing pet surface; no extra native window."""
-from PySide6.QtCore import QObject,QPoint,QRect,QRectF,QTimer,QVariantAnimation,QEasingCurve
+from collections import OrderedDict
+from PySide6.QtCore import QObject,QPoint,QPointF,QRect,QRectF,QTimer,QVariantAnimation,QEasingCurve
 from PySide6.QtGui import QTransform,QCursor,QImage
 from PySide6.QtWidgets import QApplication
 from settings_controls import motion_enabled
@@ -17,12 +18,18 @@ def pose(canvas,side,amount):
     c=canvas.center();t.translate(c.x()+sign*canvas.width()*.40*amount,c.y())
     t.rotate(-sign*60*amount);t.translate(-c.x(),-c.y());return t
 
+def standing_axis_offset(near,far,near_padding,far_padding,reach):
+    distance=max(0,min(near,far))
+    if distance>=reach:return 0.
+    padding,sign=(near_padding,-1) if near<=far else (far_padding,1)
+    return sign*max(0.,padding-6)*(1-distance/reach)
+
 class EdgeDock(QObject):
     def __init__(self,pet):
         super().__init__(pet);self.pet=pet;self.side=None;self.amount=0.;self.temporary=False;self.drop_latched=False
         self.animation=QVariantAnimation(self);self.animation.setDuration(240)
         self.target_amount=0.
-        self._measured_item=None;self._horizontal_alpha_bounds=None
+        self._measured_item=None;self._frame_bounds=OrderedDict()
         self.animation.setEasingCurve(QEasingCurve.Type.OutCubic);self.animation.valueChanged.connect(self._advance)
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self._hover_check)
     @property
@@ -33,13 +40,16 @@ class EdgeDock(QObject):
     def visible(self):
         p=self.pet
         return p.isVisible() and not p._desktop_hidden and not p._fullscreen_yielded
-    def try_dock(self):
+    def try_dock(self,requested_x=None):
         p=self.pet
         if not self.available() or p.settings.get('no_move') or not self.visible():return False
         screen=p.screen() or QApplication.primaryScreen()
         if screen is None:return False
         area=screen.availableGeometry();side=candidate(p.pos(),p.size(),area)
         if not side:return False
+        if requested_x is not None:
+            outward=(requested_x-p.x())*(1 if side=='right' else -1)
+            if outward<12:return False
         p.stop_walk();p.throwing=False;p.sustained.cancel();p.continuous.clear();p.gate.state='idle'
         self.side=side;self.target_amount=1.;self.temporary=False;self.drop_latched=True;self.reanchor(area)
         p.play(p.manifest['idle'],'idle');p.bubble.set_edge_compact(not p.settings.get('panel_detached',False))
@@ -89,32 +99,46 @@ class EdgeDock(QObject):
             self._revealing_side=self.side;self.side=None
         if update_panel:self.pet.bubble.set_edge_compact(False)
         self.pet.next_chain=__import__('time').monotonic()+self.pet.settings['random_interval']
-    def standing_offset(self,canvas):
+    def frame_bounds(self,canvas):
         p=self.pet
-        if p._materials_missing or not p.current or p._hit_image is None or p._hit_image.isNull():return 0.
-        screen=p.screen()
-        if screen is None:return 0.
-        area=screen.availableGeometry();left=p.x()-area.left();right=area.right()+1-p.x()-p.width()
-        distance=max(0,min(left,right));reach=48
-        if distance>=reach:return 0.
+        if p._materials_missing or not p.current or p._hit_image is None or p._hit_image.isNull():return QRectF()
         if self._measured_item is not p.current:
+            self._measured_item=p.current;self._frame_bounds.clear()
+        image=p._hit_image;player=p.player
+        frame=(player.path,player.frame_index,image.width(),image.height()) if player and player.path else image.cacheKey()
+        if frame not in self._frame_bounds:
             from PIL import Image
-            alpha=p._hit_image.convertToFormat(QImage.Format.Format_Alpha8)
+            alpha=image.convertToFormat(QImage.Format.Format_Alpha8)
             bounds=Image.frombuffer('L',(alpha.width(),alpha.height()),alpha.constBits(),
                                     'raw','L',alpha.bytesPerLine(),1).point([0]*12+[255]*244).getbbox()
-            self._horizontal_alpha_bounds=(bounds[0]/alpha.width(),bounds[2]/alpha.width()) if bounds else None
-            self._measured_item=p.current
-        if self._horizontal_alpha_bounds is None:return 0.
-        start,end=self._horizontal_alpha_bounds;target=p.frame_target(canvas)
-        left_padding=target.left()+start*target.width()-canvas.left()
-        right_padding=canvas.right()-target.left()-end*target.width()
+            self._frame_bounds[frame]=(bounds[0]/alpha.width(),bounds[1]/alpha.height(),
+                                       bounds[2]/alpha.width(),bounds[3]/alpha.height()) if bounds else None
+            if len(self._frame_bounds)>512:self._frame_bounds.popitem(last=False)
+        bounds=self._frame_bounds[frame]
+        if bounds is None:return QRectF()
+        x0,y0,x1,y1=bounds;target=p.frame_target(canvas)
+        return QRectF(target.left()+x0*target.width(),target.top()+y0*target.height(),
+                      (x1-x0)*target.width(),(y1-y0)*target.height())
+    def standing_offset(self,canvas):
+        p=self.pet;screen=p.screen()
+        if screen is None:return QPointF()
+        area=screen.availableGeometry()
+        left=p.x()-area.left();right=area.right()+1-p.x()-p.width()
+        top=p.y()-area.top();bottom=area.bottom()+1-p.y()-p.height()
+        horizontal_reach=p.width()/3;vertical_reach=p.height()/3
+        if min(left,right)>=horizontal_reach and min(top,bottom)>=vertical_reach:return QPointF()
+        bounds=self.frame_bounds(canvas)
+        if bounds.isEmpty():return QPointF()
+        left_padding=bounds.left()-canvas.left();right_padding=canvas.right()-bounds.right()
+        top_padding=bounds.top()-canvas.top();bottom_padding=canvas.bottom()-bounds.bottom()
         if p.walk_direction<0:left_padding,right_padding=right_padding,left_padding
-        padding,sign=(left_padding,-1) if left<=right else (right_padding,1)
-        return sign*min(reach,max(0.,padding)*.5)*(1-distance/reach)
+        return QPointF(standing_axis_offset(left,right,left_padding,right_padding,horizontal_reach),
+                       standing_axis_offset(top,bottom,top_padding,bottom_padding,vertical_reach))
     def transform(self,canvas):
         folded=pose(canvas,self.side or getattr(self,'_revealing_side',None),self.amount)
         if self.amount>=1.:return folded
-        return folded*QTransform.fromTranslate(self.standing_offset(canvas)*(1.-self.amount),0)
+        offset=self.standing_offset(canvas)*(1.-self.amount)
+        return folded*QTransform.fromTranslate(offset.x(),offset.y())
     def card_geometry(self,size,progress=None):
         p=self.pet;b=p.bubble
         side=self.side or getattr(self,'_revealing_side',None)

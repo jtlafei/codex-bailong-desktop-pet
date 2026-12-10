@@ -57,8 +57,8 @@ class DesktopPet(EnhancedPet):
         self._hit_image=None;self.throwing=False;self.velocity=(0.,0.)
         self._pointer_pressed=False;self._pointer_epoch=0
         self.drag_samples=deque(maxlen=12);self.press_feedback=0;self.buffer_until=0
-        self._drag_pointer=None;self._last_drag_move=0.
-        self.pending_completion=None;self.settings_dialog=None;self.chat_window=None
+        self._drag_pointer=None;self._drag_requested_x=None;self._last_drag_move=0.
+        self.pending_completion=None;self.settings_dialog=None;self.chat_window=None;self._task_hint=None
         self.reactions=StatusReactions(time.monotonic());self.last_reaction=None
         self.character_dir=STATE_DIR/'characters';self.character_dir.mkdir(exist_ok=True)
         self.created_at=time.monotonic();self.decode_error=None
@@ -211,6 +211,7 @@ class DesktopPet(EnhancedPet):
             raise
         self.frames=[frame];self._hit_image=frame.toImage();self.current=item;self.mode=mode;self.index=0
         self.started=time.monotonic();self.transition=None;self.update_frame()
+        if self._task_hint:self._task_hint.follow()
         self.schedule_animation()
         return True
 
@@ -575,6 +576,7 @@ class DesktopPet(EnhancedPet):
             self.roaming.cancel()
             self._pointer_epoch+=1;self._pointer_pressed=True
             self._last_drag_move=0.
+            self._drag_requested_x=None
         self.throwing=False
         if self.mode=='throw':self.gate.state='idle';self.idle()
         self.press_feedback=time.monotonic();self.drag_samples.clear();self.drag_samples.append((time.perf_counter(),self.x(),self.y()))
@@ -601,6 +603,7 @@ class DesktopPet(EnhancedPet):
         pointer=self._drag_pointer;self._drag_pointer=None
         if pointer is None or not self.dragging or self.settings.get('no_move'):return
         self._last_drag_move=time.perf_counter()
+        self._drag_requested_x=self.origin.x()+pointer.x()-self.press_pos.x()
         super().move_drag_pointer(pointer)
         self.drag_samples.append((self._last_drag_move,self.x(),self.y()))
     def begin_drag_panel(self):
@@ -617,7 +620,7 @@ class DesktopPet(EnhancedPet):
         if self.dragging:
             self.flush_drag_pointer()
             self.dragging=False;self.last_click=None;self.click_timer.stop();self.gate.state='idle'
-            if self.edge_dock.try_dock():
+            if self.edge_dock.try_dock(self._drag_requested_x):
                 if hasattr(self,'drag_panel'):self.drag_panel.finish(docked=True)
                 self.remember_wander_home();self.bubble.refresh_status();self.position_bubble();self.save_settings();return
             if hasattr(self,'drag_panel'):self.drag_panel.finish()
@@ -675,7 +678,9 @@ class DesktopPet(EnhancedPet):
             if self.reactions.completion and session_id(self.reactions.completion.get('session','')) in excluded:self.reactions.completion=None
             if getattr(self,'pending_completion',None) and session_id(self.pending_completion.get('session','')) in excluded:self.pending_completion=None
             if self.reactions.latest and session_id(self.reactions.latest.get('session','')) in excluded:self.reactions.latest=None
-            self.bubble.status_indicator.exclude_sessions(excluded);self.bubble.refresh_status();return
+            self.bubble.status_indicator.exclude_sessions(excluded);self.bubble.refresh_status()
+            if getattr(self,'_task_hint',None):self._task_hint.refresh()
+            return
         from session_read_state import session_id
         if session_id(event.get('session','')) in getattr(self,'_hidden_activity_sessions',set()):return
         if event.get('kind')=='animation_lifecycle':
@@ -683,10 +688,10 @@ class DesktopPet(EnhancedPet):
         if event.get('kind')=='connection_health':
             self.update_connection_health(event.get('capabilities',{}));return
         if event.get('kind')=='conversation_names':
-            if self.bubble.roster.update_names(event.get('names',{})):self.bubble.refresh_status()
+            if self.bubble.roster.update_names(event.get('names',{})):self.bubble.refresh_status();self.refresh_task_hint()
             return
         if event.get('kind')=='read_receipts':
-            if self.bubble.status_indicator.acknowledge_seen(event.get('seen',[])):self.bubble.refresh_status()
+            if self.bubble.status_indicator.acknowledge_seen(event.get('seen',[])):self.bubble.refresh_status();self.refresh_task_hint()
             return
         if event.get('kind')=='complete' and not self.bubble.status_indicator.notify_complete(event):return
         if event.get('kind') in ('status','complete'):
@@ -702,6 +707,7 @@ class DesktopPet(EnhancedPet):
             finally:self._priority=0
             self.notify('Codex 任务已完成',title);self._completion_quota_refresh.request()
             self.complete_animation(event)
+            self.refresh_task_hint(event)
         else:
             if event.get('kind')=='status':
                 self.reactions.observe(event,time.monotonic())
@@ -709,9 +715,17 @@ class DesktopPet(EnhancedPet):
             elif event.get('kind')=='monitor_error':
                 self.reactions.observe(dict(state='offline',text='监听异常',active=0),time.monotonic())
             super().on_activity(event)
+            if event.get('kind') in ('status','monitor_error'):self.refresh_task_hint()
             if event.get('kind')=='status':self.quiet_background_speech()
             if event.get('kind')=='status' and self.settings.get('status_actions',True) and self.bubble.status_indicator.is_busy() and self.walking and not (self.dragging or self.throwing):
                 self.stop_walk(land=True)
+    def refresh_task_hint(self,completed=None):
+        if self._task_hint is None:
+            if not self.settings['task_hint_visible'] or (completed is None and not self.bubble.status_indicator.is_busy()):return
+            from hover_hints import CodexTaskHint
+            self._task_hint=CodexTaskHint(self)
+        self._task_hint.refresh(completed)
+
     def complete_animation(self,event):
         if self.reactions.queue_completion(event,time.monotonic()):self.pending_completion=event
     def update_connection_health(self,values):
@@ -860,6 +874,7 @@ class DesktopPet(EnhancedPet):
             except (OSError,ValueError):
                 self.settings=previous;self._card_anchor=copy.deepcopy(previous.get('card_anchor'));self.apply_settings({},save=False);raise
         if changing_theme:self._theme_preview=None;self._theme_preview_pending=False
+        if any(previous[key]!=self.settings[key] for key in ('commentary','task_hint_visible')):self.refresh_task_hint()
         changed={key:copy.deepcopy(value) for key,value in self.settings.items() if previous.get(key)!=value}
         if changed:
             self.settings_revision+=1;self.settingsChanged.emit(changed)
@@ -968,6 +983,8 @@ class DesktopPet(EnhancedPet):
             elif event.type()==QEvent.Type.Show and self._resume_idle:
                 self._resume_idle=False;self.idle()
         result=super().event(event)
+        if event.type() in (QEvent.Type.Hide,QEvent.Type.Show,QEvent.Type.Move) and getattr(self,'_task_hint',None):
+            self._task_hint.follow()
         if event.type() in (QEvent.Type.DevicePixelRatioChange,QEvent.Type.Show,QEvent.Type.Resize) and getattr(self,'enhanced_ready',False):
             self.request_decode_sync()
         if event.type()==QEvent.Type.DevicePixelRatioChange:self.request_display_reflow()
@@ -1072,6 +1089,7 @@ class DesktopPet(EnhancedPet):
         # the saved independent-card anchor. Initial placement must not create
         # and persist a replacement anchor from the temporary startup geometry.
         if not getattr(self,'_visibility_ready',False):return super().position_bubble()
+        if self._task_hint:self._task_hint.follow()
         if self.dragging and self.settings.get('panel_detached'):return
         if hasattr(self,'drag_panel'):self.drag_panel.follow()
         report=getattr(self.bubble,'report',None)
@@ -1613,6 +1631,7 @@ class DesktopPet(EnhancedPet):
             if not self._update_exit_pending:self._update_exit_pending=True;self.updates.idle.connect(self.close)
             event.ignore();return
         self._codex_closing=True;self.codex_timer.stop();self.click_timer.stop();self.last_click=None
+        if self._task_hint:self._task_hint.dismiss(immediate=True);self._task_hint.deleteLater();self._task_hint=None
         self.surface_policy.shutdown()
         self.edge_dock.shutdown();self.cancel_pointer();self.sustained.cancel();self.locomotion.cancel();self.codex_navigation.close()
         if self.bubble.report:self.bubble.report.animation.stop();self.bubble.report.hide()

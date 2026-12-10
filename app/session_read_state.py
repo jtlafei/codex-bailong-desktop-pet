@@ -249,7 +249,10 @@ def active_conversations(home,continuations=None):
         with closing(sqlite3.connect((home/'thread_history_1.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
             rows=db.execute("SELECT thread_id,turn_id,status,rollout_ordinal FROM thread_turns a WHERE rollout_ordinal=(SELECT MAX(rollout_ordinal) FROM thread_turns b WHERE b.thread_id=a.thread_id)"+("" if aliases else " AND status='inProgress'")).fetchall()
         with closing(sqlite3.connect((home/'state_5.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
-            eligible={sid:(name or title) for sid,name,title in db.execute("SELECT id,name,title FROM threads WHERE archived=0 AND (agent_path IS NULL OR agent_path='' OR agent_path='/root') AND (COALESCE(name,'')<>'' OR title<>'' OR has_user_event=1)")}
+            columns={row[1] for row in db.execute('PRAGMA table_info(threads)')}
+            rollout_column='rollout_path' if 'rollout_path' in columns else 'NULL'
+            eligible={sid:(name or title,rollout) for sid,name,title,rollout in db.execute(
+                f"SELECT id,name,title,{rollout_column} FROM threads WHERE archived=0 AND (agent_path IS NULL OR agent_path='' OR agent_path='/root') AND (COALESCE(name,'')<>'' OR title<>'' OR has_user_event=1)")}
         candidates=[(source,aliases.get(source,source),turn,status,ordinal) for source,turn,status,ordinal in rows if aliases.get(source,source) in eligible]
         excluded=non_user_sessions(home,{sid for source,root,*_ in candidates for sid in (source,root)})
         latest={}
@@ -257,6 +260,14 @@ def active_conversations(home,continuations=None):
             if source in excluded or sid in excluded:continue
             rank=(ordinal,source!=sid,source)
             if sid not in latest or rank>latest[sid][0]:latest[sid]=(rank,turn,status)
-        active=[(sid,turn) for sid,(_,turn,status) in latest.items() if status=='inProgress']
-        return [dict(kind='status',session=sid,turn=turn,state='working',title=eligible[sid],text='任务正在进行',active=len(active),historical_snapshot=True) for sid,turn in active]
+        active=[]
+        for sid,((_,is_continuation,_),turn,status) in latest.items():
+            if status!='inProgress':continue
+            _,rollout=eligible[sid]
+            if rollout and not is_continuation:
+                try:Path(rollout).stat()
+                except (FileNotFoundError,NotADirectoryError):continue
+                except OSError:pass
+            active.append((sid,turn))
+        return [dict(kind='status',session=sid,turn=turn,state='working',title=eligible[sid][0],text='任务正在进行',active=len(active),historical_snapshot=True) for sid,turn in active]
     except (OSError,sqlite3.Error,ValueError):return []

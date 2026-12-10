@@ -205,15 +205,18 @@ class HintBubble(QWidget):
         if self.level<=0 or self.level>=1.:
             self._exit_frames=None;self._interrupted=None
         if self.level<=0:self._closing=False;self.hide()
-    def paintEvent(self,event):
-        p=QPainter(self);p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(self.rect(),Qt.GlobalColor.transparent);p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        if not self.apply_motion(p):return
+    def outline(self):
         body=QRectF(1,5 if self.below else 1,self.width()-2,self.height()-6)
         shape=QPainterPath();shape.addRoundedRect(body,9,9)
         arrow=QPainterPath();edge=body.top() if self.below else body.bottom()
         arrow.moveTo(self.tip_x-4,edge);arrow.lineTo(self.tip_x,edge-4 if self.below else edge+4)
-        arrow.lineTo(self.tip_x+4,edge);arrow.closeSubpath();shape=shape.united(arrow)
+        arrow.lineTo(self.tip_x+4,edge);arrow.closeSubpath()
+        return body,shape.united(arrow)
+    def paintEvent(self,event):
+        p=QPainter(self);p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(),Qt.GlobalColor.transparent);p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        if not self.apply_motion(p):return
+        body,shape=self.outline()
         self.paint_shell(p,shape)
         p.setFont(ui_font(13,True));p.setPen(QColor(theme_color(INK)))
         if self.subtitle:
@@ -223,6 +226,78 @@ class HintBubble(QWidget):
             p.drawText(body.adjusted(10,30,-10,-4),Qt.AlignmentFlag.AlignVCenter|Qt.TextFlag.TextWordWrap,self.subtitle)
         else:p.drawText(body,Qt.AlignmentFlag.AlignCenter,self.title)
         p.end()
+
+
+class CodexTaskHint(HintBubble):
+    def __init__(self,pet):
+        super().__init__()
+        self.pet=weakref.proxy(pet)
+        self.message=None;self.completion=None;self._placement=None
+        self.expiry=QTimer(self);self.expiry.setSingleShot(True);self.expiry.timeout.connect(self.clear_completion)
+
+    def refresh(self,completed=None):
+        from conversation_roster import ACTIVE
+        from enhanced_core import clean_text
+        from session_read_state import session_id
+        pet=self.pet;bubble=pet.bubble;indicator=bubble.status_indicator
+        if not pet.settings['task_hint_visible']:
+            self.completion=None;self.message=None;self.expiry.stop();self.follow();return
+        if completed is not None:
+            key=(session_id(completed.get('session','')),str(completed.get('turn') or ''))
+            entry=bubble.roster.items.get(key[0],{})
+            title=clean_text(entry.get('title') or completed.get('title'),50) or 'Codex 任务'
+            self.completion=(key,title);self.expiry.start(5000)
+        if self.completion and self.completion[0] not in indicator.unread:
+            self.completion=None;self.expiry.stop()
+        if self.completion:
+            self.message=('Codex 任务已完成',self.completion[1])
+        elif indicator.is_busy():
+            rows=(row for row in bubble.roster.items.values() if row['state'] in ACTIVE)
+            entry=max(rows,key=lambda row:row['updated'],default={})
+            title=clean_text(entry.get('title'),50)
+            detail=clean_text(entry.get('text'),60) or '正在处理任务'
+            self.message=('Codex 正在工作','\n'.join(filter(None,(title,detail if pet.commentary else ''))))
+        else:self.message=None
+        self.follow()
+
+    def clear_completion(self):
+        self.completion=None;self.refresh()
+
+    def outline(self):
+        origin=self.motion_origin
+        if not self.motion_side:
+            if origin is not None:self.tip_x=max(12.,min(self.width()-12.,origin.x()))
+            return super().outline()
+        left=origin.x()<self.width()/2
+        body=QRectF(self.rect()).adjusted(5 if left else 1,1,-1 if left else -5,-1)
+        x=body.left() if left else body.right();y=max(12.,min(self.height()-12.,origin.y()))
+        arrow=QPainterPath();arrow.moveTo(x,y-4);arrow.lineTo(x+(-4 if left else 4),y)
+        arrow.lineTo(x,y+4);arrow.closeSubpath()
+        shape=QPainterPath();shape.addRoundedRect(body,9,9)
+        return body,shape.united(arrow)
+
+    def follow(self):
+        pet=self.pet
+        if not self.message or not pet.isVisible():
+            if self.isVisible():self.dismiss(immediate=True)
+            self._placement=None;return
+        from public_status import bubble_position
+        from theme_registry import revision
+        screen=pet.screen() or QApplication.primaryScreen();area=screen.availableGeometry()
+        canvas=QRectF(pet.rect());card=pet.bubble.frameGeometry() if pet.bubble.isVisible() else QRect()
+        dock=pet.edge_dock
+        key=(self.message,pet.frameGeometry().getRect(),card.getRect(),area.getRect(),revision(),
+             pet.settings['window_layer'],pet._video_yielded,dock.side,dock.amount,id(pet.current),pet.walk_direction)
+        if key==self._placement and self.isVisible():return
+        self._placement=key
+        bounds=dock.frame_bounds(canvas)
+        anchor=pet.frame_transform(canvas).mapRect(bounds).intersected(canvas).toAlignedRect().translated(pet.pos())
+        if anchor.isEmpty():self.dismiss(immediate=True);return
+        self.title,self.subtitle=self.message
+        size=self.hint_size()
+        target=bubble_position(card if not card.isEmpty() else anchor,anchor,size,area,near_anchor=True)
+        if target.intersects(anchor):self.dismiss(immediate=True);return
+        self.present(*self.message,anchor,screen,owner=pet,geometry=target,initial_level=1.)
 
 
 def detail_size(host,height):

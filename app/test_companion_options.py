@@ -10,6 +10,65 @@ from codex_startup import ExitGate
 from app_updates import check_release,API,REPOSITORY,release_without_api,UpdateError
 APP=QApplication.instance() or QApplication([])
 class Changes(unittest.TestCase):
+ def test_codex_task_hint_works_with_status_panel_hidden_and_returns_to_remaining_task(self):
+  from enhanced_core import ActivityReducer,Session
+  p=self.pet;p.show();p.apply_settings(dict(bubble=False,commentary=True,sound=False,status_actions=False),save=False)
+  reducer=ActivityReducer()
+  reducer.sessions['first-task']=Session(turn='first',state='working',done=False,title='检查部署',display='正在读取文件')
+  reducer.sessions['second-task']=Session(turn='second',state='working',done=False,title='修正边距',display='正在编辑文件')
+  for sid,turn in (('first-task','first'),('second-task','second')):
+   for event in reducer.set_runtime(sid,True,turn):p.on_activity(event)
+  hint=p._task_hint
+  self.assertTrue(hint.isVisible());self.assertFalse(p.bubble.isVisible())
+  self.assertEqual((hint.title,hint.subtitle),('Codex 正在工作','修正边距\n正在编辑文件'))
+  with patch.object(p,'notify') as notify,patch.object(p._completion_quota_refresh,'request'):
+   events=reducer.apply('second-task',dict(type='event_msg',payload=dict(type='task_complete',turn_id='second')))
+   self.assertEqual([e['kind'] for e in events],['complete','status'])
+   for event in events:p.on_activity(event)
+   p.on_activity(events[0]);notify.assert_called_once()
+  self.assertEqual((hint.title,hint.subtitle),('Codex 任务已完成','修正边距'))
+  hint.clear_completion();self.assertEqual(hint.subtitle,'检查部署\n正在读取文件')
+  p.toggle_pet();self.assertFalse(hint.isVisible())
+  p.toggle_pet();self.assertTrue(hint.isVisible())
+  p.apply_settings(dict(commentary=False),save=False);self.assertEqual(hint.subtitle,'检查部署')
+  p.open_settings();dialog=p.settings_dialog
+  dialog.fields['task_hint_visible'].setChecked(False);dialog.apply()
+  self.assertFalse(hint.isVisible());self.assertFalse(hint.expiry.isActive())
+  saved=json.loads((Path(self.tmp.name)/'settings.json').read_text(encoding='utf-8'))
+  self.assertFalse(saved['task_hint_visible'])
+  with patch.object(p,'notify') as notify,patch.object(p._completion_quota_refresh,'request'):
+   for event in reducer.terminate('first-task','completed','first'):p.on_activity(event)
+   notify.assert_called_once()
+  self.assertFalse(hint.isVisible())
+
+ def test_codex_task_hint_avoids_the_sprite_at_edges_and_follows_the_tilt(self):
+  from PySide6.QtCore import QRectF
+  from PySide6.QtGui import QImage,QPainter
+  p=self.pet;p.show();p.apply_settings(dict(bubble=False,commentary=True,sound=False,status_actions=False),save=False)
+  image=QImage(256,256,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+  painter=QPainter(image);painter.fillRect(80,80,96,120,Qt.GlobalColor.white);painter.end()
+  p.current=dict(id='hint-position');p._hit_image=image;p._materials_missing=False
+  p.press_feedback=0.;p.walk_direction=1
+  p.on_activity(dict(kind='status',session='hint-position',turn='active',state='working',active=1,title='检查气泡'))
+  area=p.screen().availableGeometry();canvas=QRectF(p.rect());scale=p.width()/256
+  silhouette=QRectF(80*scale,80*scale,96*scale,120*scale)
+  top=QPoint(area.center().x()-p.width()//2,area.top())
+  bottom_right=QPoint(area.right()-p.width()+1,area.bottom()-p.height()+1)
+  hint=p._task_hint
+  for pos,side,amount in ((top,None,0.),(bottom_right,None,0.),(bottom_right,'right',.6),(bottom_right,'right',1.)):
+   p.move(pos);p.edge_dock.side=side;p.edge_dock._advance(amount)
+   anchor=p.frame_transform(canvas).mapRect(silhouette).intersected(canvas).toAlignedRect().translated(p.pos())
+   frame=hint.geometry();self.assertTrue(hint.isVisible());self.assertTrue(area.contains(frame))
+   self.assertFalse(frame.intersects(anchor))
+   distance=max(0,anchor.left()-frame.right()-1,frame.left()-anchor.right()-1,
+                anchor.top()-frame.bottom()-1,frame.top()-anchor.bottom()-1)
+   self.assertLessEqual(distance,12)
+  p.edge_dock.side=None;p.edge_dock._advance(0.)
+  p.setFixedSize(p.width(),area.height());p.move(area.center().x()-p.width()//2,area.top())
+  image.fill(Qt.GlobalColor.white);p._hit_image=image;p.current=dict(id='tall-hint-position')
+  hint.follow();self.assertTrue(hint.motion_side)
+  body,outline=hint.outline();self.assertGreater(outline.boundingRect().width(),body.width())
+
  def speaking_task(self):
   p=self.pet;p.apply_settings(dict(bubble_mode='auto',self_talk=True,talk_quiet=False,wandering=False,random_actions=False,status_actions=False),save=False)
   p.on_activity(dict(kind='status',session='speech-test',state='working',active=1,title='测试会话',display='正在编辑文件'))
