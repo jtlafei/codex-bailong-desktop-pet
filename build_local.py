@@ -140,8 +140,11 @@ def snapshot_source():
     atomic(dest/'snapshot.json',dict(version=VERSION,files=records,artworkStoredInInstalledRollbackAndVerifiedAssetCache=True))
     return dest
 
-def settings_differences(earlier,settings):
+def settings_differences(earlier,settings,character_theme=None):
     dynamic={'position','screen_position','facing'}
+    if (character_theme and earlier.get('theme')=='bailong' and settings.get('theme')==character_theme
+        and earlier.get('character')==settings.get('character') and not earlier.get('character_theme_initialized')
+        and settings.get('character_theme_initialized') is True):dynamic.add('theme')
     home=settings.get('wander_home');position=settings.get('screen_position')
     if (isinstance(home,dict) and home==position and position!=earlier.get('screen_position') and
         isinstance(home.get('screen'),str) and bool(home['screen']) and
@@ -171,7 +174,15 @@ def verify_installed(result):
         settings=read(DATA/'settings.json');earlier=read(before)
         # Drag/drop and a completed throw deliberately save the activity home
         # together with the current position while startup acceptance runs.
-        changed=settings_differences(earlier,settings)
+        from theme_catalog import CHARACTER_THEMES
+        role=DATA/'characters'/str(settings.get('character',''))
+        character_theme=None
+        if role.resolve().parent==(DATA/'characters').resolve():
+            try:
+                name=read(role/'素材清单.json').get('character')
+                if isinstance(name,str):character_theme=CHARACTER_THEMES.get(name.strip())
+            except (OSError,ValueError,AttributeError):pass
+        changed=settings_differences(earlier,settings,character_theme)
         if changed:raise ValueError('安装后设置与部署前不一致：'+','.join(changed))
     if sha(current/'BailongEnhanced.exe')!=sha(ROOT/'release/BailongEnhanced/BailongEnhanced.exe'):raise ValueError('实际安装程序与检查过的构建不同')
     return dict(passed=True,pid=runtime['pid'],version=runtime['version'],uiRevision=runtime['ui_revision'],rollbackRetainedAndVerified=bool(previous),userSettingsPreserved=True,backupVerified=read(backup/'backup.json')['complete'],actualInstalledExecutableVerified=True)

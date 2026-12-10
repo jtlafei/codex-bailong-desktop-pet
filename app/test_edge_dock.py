@@ -26,6 +26,24 @@ class DockTests(unittest.TestCase):
  def test_candidate_uses_logical_bounds_including_negative_monitor_coordinates(self):
   a=QRect(-1600,-200,1600,900);size=QSize(256,256)
   self.assertEqual(candidate(QPoint(-1600,0),size,a),'left');self.assertEqual(candidate(QPoint(-256,0),size,a),'right');self.assertIsNone(candidate(QPoint(-700,0),size,a))
+  self.assertIsNone(candidate(QPoint(-1592,0),size,a));self.assertIsNone(candidate(QPoint(-264,0),size,a))
+ def test_standing_sprite_uses_transparent_padding_at_both_edges(self):
+  from PySide6.QtCore import QPointF,QRectF,Qt
+  from PySide6.QtGui import QImage,QPainter
+  from edge_dock import pose
+  p=self.p;a=p.screen().availableGeometry();canvas=QRectF(p.rect())
+  image=QImage(256,256,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+  painter=QPainter(image);painter.fillRect(80,80,96,96,Qt.GlobalColor.white);painter.end()
+  p.current=dict(id='padded');p._hit_image=image;p._materials_missing=False
+  p.press_feedback=0.;p.walk_direction=1
+  for side,x,sign in (('left',a.left(),-1),('right',a.right()-p.width()+1,1)):
+   p.move(x,a.top()+100)
+   point=canvas.center();shift=p.frame_transform(canvas).map(point).x()-point.x()
+   self.assertAlmostEqual(shift,sign*p.width()*80/512)
+   self.assertTrue(p.alpha_hit(int(point.x()+shift),int(point.y())))
+   p.edge_dock.side=side;p.edge_dock.amount=1.
+   self.assertEqual(p.frame_transform(canvas).map(QPointF(point)),pose(canvas,side,1.).map(QPointF(point)))
+   p.edge_dock.side=None;p.edge_dock.amount=0.
  def test_dock_circle_and_undock_restore_saved_capsule_preference(self):
   p=self.p;p.save_settings();mode=p.settings['bubble_mode'];self.dock()
   self.assertTrue(p.bubble.is_minimal());self.assertEqual(p.settings['bubble_mode'],mode)

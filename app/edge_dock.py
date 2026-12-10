@@ -1,10 +1,10 @@
 """Manual edge peeking on the existing pet surface; no extra native window."""
 from PySide6.QtCore import QObject,QPoint,QRect,QRectF,QTimer,QVariantAnimation,QEasingCurve
-from PySide6.QtGui import QTransform,QCursor
+from PySide6.QtGui import QTransform,QCursor,QImage
 from PySide6.QtWidgets import QApplication
 from settings_controls import motion_enabled
 
-def candidate(position,size,area,threshold=12):
+def candidate(position,size,area,threshold=3):
     left=area.left();right=max(left,area.right()-size.width()+1)
     if abs(position.x()-left)<=threshold:return 'left'
     if abs(position.x()-right)<=threshold:return 'right'
@@ -22,6 +22,7 @@ class EdgeDock(QObject):
         super().__init__(pet);self.pet=pet;self.side=None;self.amount=0.;self.temporary=False;self.drop_latched=False
         self.animation=QVariantAnimation(self);self.animation.setDuration(240)
         self.target_amount=0.
+        self._measured_item=None;self._horizontal_alpha_bounds=None
         self.animation.setEasingCurve(QEasingCurve.Type.OutCubic);self.animation.valueChanged.connect(self._advance)
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self._hover_check)
     @property
@@ -88,7 +89,32 @@ class EdgeDock(QObject):
             self._revealing_side=self.side;self.side=None
         if update_panel:self.pet.bubble.set_edge_compact(False)
         self.pet.next_chain=__import__('time').monotonic()+self.pet.settings['random_interval']
-    def transform(self,canvas):return pose(canvas,self.side or getattr(self,'_revealing_side',None),self.amount)
+    def standing_offset(self,canvas):
+        p=self.pet
+        if p._materials_missing or not p.current or p._hit_image is None or p._hit_image.isNull():return 0.
+        screen=p.screen()
+        if screen is None:return 0.
+        area=screen.availableGeometry();left=p.x()-area.left();right=area.right()+1-p.x()-p.width()
+        distance=max(0,min(left,right));reach=48
+        if distance>=reach:return 0.
+        if self._measured_item is not p.current:
+            from PIL import Image
+            alpha=p._hit_image.convertToFormat(QImage.Format.Format_Alpha8)
+            bounds=Image.frombuffer('L',(alpha.width(),alpha.height()),alpha.constBits(),
+                                    'raw','L',alpha.bytesPerLine(),1).point([0]*12+[255]*244).getbbox()
+            self._horizontal_alpha_bounds=(bounds[0]/alpha.width(),bounds[2]/alpha.width()) if bounds else None
+            self._measured_item=p.current
+        if self._horizontal_alpha_bounds is None:return 0.
+        start,end=self._horizontal_alpha_bounds;target=p.frame_target(canvas)
+        left_padding=target.left()+start*target.width()-canvas.left()
+        right_padding=canvas.right()-target.left()-end*target.width()
+        if p.walk_direction<0:left_padding,right_padding=right_padding,left_padding
+        padding,sign=(left_padding,-1) if left<=right else (right_padding,1)
+        return sign*min(reach,max(0.,padding)*.5)*(1-distance/reach)
+    def transform(self,canvas):
+        folded=pose(canvas,self.side or getattr(self,'_revealing_side',None),self.amount)
+        if self.amount>=1.:return folded
+        return folded*QTransform.fromTranslate(self.standing_offset(canvas)*(1.-self.amount),0)
     def card_geometry(self,size,progress=None):
         p=self.pet;b=p.bubble
         side=self.side or getattr(self,'_revealing_side',None)

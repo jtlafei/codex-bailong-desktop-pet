@@ -22,7 +22,8 @@ class ThemeTests(unittest.TestCase):
         bad=normalized(dict(theme='custom',theme_surface='#ffffff',theme_ink='#eeeeee'))
         self.assertEqual(bad['theme'],'bailong')
     def test_all_presets_are_readable_and_starfield_uses_user_colors(self):
-        self.assertEqual(len(PRESETS),7)
+        self.assertEqual(PRESETS['orange_lady']['name'],'橙毛大小姐')
+        self.assertEqual(PRESETS['big_fish']['name'],'大肥鱼')
         for key in PRESETS:
             p=values(key)
             self.assertGreaterEqual(contrast(p['ink'],p['surface']),4.5,key)

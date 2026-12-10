@@ -38,9 +38,10 @@ class SettingsSwitchRow(SwitchRow):
 
 
 class CompactThemeDot(ThemeDot):
-    def __init__(self,key,parent):super().__init__(key,parent);self.setFixedSize(27,30)
+    def __init__(self,key,parent):super().__init__(key,parent);self.setFixedSize(25,30)
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.translate(-1,0)
         try:colors=values(self.key,getattr(self.parentWidget(),'custom_colors',None))
         except ValueError:colors=palette()
         p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(colors['accent']));p.drawEllipse(QRectF(7,7,13,13))

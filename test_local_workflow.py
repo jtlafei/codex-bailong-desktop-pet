@@ -56,6 +56,13 @@ class LocalWorkflowTests(unittest.TestCase):
         self.assertIn('wander_home',local.settings_differences(before,dict(before,wander_home=new)))
         self.assertIn('wander_home',local.settings_differences(before,dict(after,wander_home=dict(new,rx=1.5))))
 
+    def test_acceptance_allows_only_the_matching_first_character_theme_migration(self):
+        before=dict(theme='bailong',character='orange')
+        after=dict(before,theme='orange_lady',character_theme_initialized=True)
+        self.assertEqual(local.settings_differences(before,after,'orange_lady'),[])
+        self.assertEqual(local.settings_differences(before,after,'big_fish'),['theme'])
+        self.assertEqual(local.settings_differences(dict(before,character_theme_initialized=True),after,'orange_lady'),['theme'])
+
     def test_verified_local_deploy_has_lock_ready_validation_and_no_package_command(self):
         lock=Mock();lock.tryLock.return_value=True
         result=dict(current='new',previous='old',backup='backup',executable='new.exe')

@@ -193,6 +193,65 @@ class InteractionTests(unittest.TestCase):
             self.pet.quota();refresh.assert_called_once();interaction.assert_not_called()
         self.assertIs(self.pet.current,current);self.assertFalse(self.pet.settings['bubble']);self.assertFalse(self.pet.settings['quota_visible'])
         self.assertIn(self.pet.manifest['quotaAnimation'],self.pet.action_groups()['额度回应（不刷新数据）'])
+
+    def test_opening_editors_preserves_saved_display_settings(self):
+        dialog=self.settings();bubble=self.pet.bubble
+        expected=dict(character_visible=False,bubble=False,quota_visible=False,panel_detached=True)
+        for key,value in expected.items():dialog.fields[key].setChecked(value)
+        dialog.apply();settle(self.pet)
+        self.assertFalse(bubble.isVisible())
+
+        self.pet.open_settings();settle(self.pet)
+        self.assertTrue(dialog.isVisible())
+        for key,value in expected.items():self.assertIs(dialog.fields[key].isChecked(),value,key)
+        dialog.dismiss();settle(self.pet)
+        self.assertFalse(bubble.isVisible())
+
+        self.assertTrue(self.chat().isVisible())
+        bubble.return_to_status();settle(self.pet)
+        self.assertFalse(bubble.isVisible())
+        saved=json.loads((self.root/'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual({key:saved[key] for key in expected},expected)
+
+    def test_attached_settings_title_moves_panel_and_character_together(self):
+        from PySide6.QtCore import QPoint,QPointF
+        from PySide6.QtGui import QMouseEvent
+        self.pet.apply_settings(dict(bubble=False,panel_detached=False,ui_animation_mode='performance'))
+        self.pet.move(40,100)
+        self.settings();bubble=self.pet.bubble
+        self.assertEqual(bubble.x(),self.pet.geometry().right()+9)
+        label=bubble.editor_title;position=label.mapToGlobal(label.rect().center());delta=QPoint(20,15)
+        initial_pet,initial_panel=self.pet.pos(),bubble.pos()
+        left=Qt.MouseButton.LeftButton;none=Qt.MouseButton.NoButton
+        events=((label,QEvent.Type.MouseButtonPress,position,left,left),
+                (bubble,QEvent.Type.MouseMove,position+delta,none,left),
+                (bubble,QEvent.Type.MouseButtonRelease,position+delta,left,none))
+        for target,kind,point,button,buttons in events:
+            event=QMouseEvent(kind,QPointF(target.mapFromGlobal(point)),QPointF(point),button,buttons,Qt.KeyboardModifier.NoModifier)
+            APP.sendEvent(target,event)
+        self.assertEqual(self.pet.pos(),initial_pet+delta)
+        self.assertEqual(bubble.pos(),initial_panel+delta)
+        self.assertFalse(self.pet.settings['panel_detached'])
+
+    def test_detached_settings_reopens_beside_current_character_without_moving_its_anchor(self):
+        from PySide6.QtCore import QPoint
+        pet=self.pet;bubble=pet.bubble
+        pet.apply_settings(dict(panel_detached=True,ui_animation_mode='performance'))
+        pet.move(40,100);pet.move_card(QPoint(20,350))
+        anchor=pet.settings['card_anchor'].copy()
+        dialog=self.settings()
+        self.assertEqual(bubble.pos(),QPoint(pet.geometry().right()+9,pet.y()))
+        self.assertEqual(pet.settings['card_anchor'],anchor)
+        initial_pet=pet.pos();new_panel=bubble.pos()+QPoint(15,20)
+        pet.move_card(new_panel);pet.position_bubble()
+        self.assertEqual(bubble.pos(),new_panel)
+        self.assertEqual(pet.pos(),initial_pet)
+        dragged_anchor=pet.settings['card_anchor'].copy()
+        dialog.dismiss();settle(pet)
+        pet.move(70,145);pet.open_settings();settle(pet)
+        self.assertEqual(bubble.pos(),QPoint(pet.geometry().right()+9,pet.y()))
+        self.assertEqual(pet.settings['card_anchor'],dragged_anchor)
+
     def test_shortcut_failure_restores_state_and_gives_visible_feedback(self):
         before=self.pet.settings['on_top']
         with patch.object(self.pet,'save_settings',side_effect=OSError('isolated failure')),patch.object(self.pet,'say') as say:

@@ -604,6 +604,7 @@ class CompactBubble(Bubble):
         if self.report and key!='settings':self.report.dismiss()
         self.size_transition.begin()
         entering=self.panel_page=='status'
+        opening_settings=key=='settings' and self.panel_page!='settings'
         if entering:self._editor_origin=dict(expanded=self.expanded,bubble_mode=self.bubble_mode,
                                              auto_compact=self.auto_compact,minimal_normal_open=self._minimal_normal_open)
         if entering and key in ('chat','settings','help') and not self.expanded:
@@ -613,7 +614,7 @@ class CompactBubble(Bubble):
         if key=='help' and self.panel_page!='help':self._help_height=self.content.height()
         if self.editor_stack.indexOf(widget)<0:self.editor_stack.addWidget(widget)
         self.editor_stack.setCurrentWidget(widget);widget.show();self.panel_page=key;self.expanded=True
-        if entering:self._editor_positioned=False
+        if entering or opening_settings:self._editor_positioned=False
         self._editing_flags(True);self.redraw();self.size_transition.commit()
     def _editing_flags(self,editing):
         owner=self.owner_pet();dialog=getattr(owner,'settings_dialog',None)
@@ -1362,13 +1363,19 @@ class CompactBubble(Bubble):
     def content_geometry(self,size=None,docked=True):
         owner=self.owner_pet();size=self.content.size() if size is None else size
         if owner is None:return QRectF(self.x(),self.y(),size.width(),size.height()).toRect()
+        if (self.panel_page=='settings' and owner.settings.get('character_visible',True)
+            and not getattr(owner,'_materials_missing',False)):
+            return self.attached_geometry(owner,size)
         if hasattr(owner,'card_geometry') and (owner.settings.get('panel_detached') or not owner.settings.get('character_visible',True)):return owner.card_geometry(size)
         edge=getattr(owner,'edge_dock',None)
         if docked and edge and self.is_minimal() and (edge.active or edge.amount>0):
             return edge.card_geometry(size,edge.target_amount if self.size_transition.preparing else None)
         return self.attached_geometry(owner,size)
     def attached_geometry(self,owner,size):
-        screen=QApplication.screenAt(owner.frameGeometry().center()) or QApplication.primaryScreen();area=screen.availableGeometry()
+        if self.panel_page=='settings' and self._editor_positioned and owner.settings.get('panel_detached'):
+            screen=self.screen()
+        else:screen=QApplication.screenAt(owner.frameGeometry().center())
+        area=(screen or QApplication.primaryScreen()).availableGeometry()
         report_open=self.report is not None and self.report.requested
         if self.panel_page!='status' and self._editor_positioned:x,y=self.x(),self.y()
         else:
@@ -1378,6 +1385,10 @@ class CompactBubble(Bubble):
             # The report reservation below already accounts for the target height.
             if report_open and self.expanded:placement=getattr(self,'_normal_placement_height',placement)
             if owner.y()-placement-8<area.top():y=owner.y()+owner.height()+8
+            if self.panel_page=='settings':
+                right=owner.x()+owner.width()+8;left=owner.x()-size.width()-8
+                if right+size.width()<=area.right()+1:x,y=right,owner.y()
+                elif left>=area.left():x,y=left,owner.y()
         reserve=self.report.reserved_height(size)+self.report.GAP if report_open else 0
         reserve=min(reserve,max(0,area.height()-size.height()))
         x=max(area.left(),min(x,area.right()-size.width()+1));y=max(area.top()+reserve,min(y,area.bottom()-size.height()+1))
@@ -1420,18 +1431,34 @@ class CompactBubble(Bubble):
         else:super().contextMenuEvent(event)
     def card_pointer_press(self,event):
         owner=self.owner_pet()
-        if event.button()==Qt.MouseButton.LeftButton and owner and (owner.settings.get('panel_detached') or not owner.settings.get('character_visible',True)) and not self.size_transition.running:
-            self._card_press=(event.globalPosition().toPoint(),self.pos());self._card_dragged=False;return True
-        return False
+        if event.button()!=Qt.MouseButton.LeftButton or not owner or self.size_transition.running:return False
+        point=event.globalPosition().toPoint()
+        detached=owner.settings.get('panel_detached') or not owner.settings.get('character_visible',True)
+        if not detached:
+            if self.panel_page!='settings' or self.editor_title is None or owner.settings.get('no_move'):return False
+            header=self.editor_title.parentWidget()
+            if not header.rect().contains(header.mapFromGlobal(point)):return False
+        self._card_press=(point,self.pos(),None if detached else owner.pos());self._card_dragged=False
+        return True
     def card_pointer_move(self,event):
         if self._card_press and event.buttons()&Qt.MouseButton.LeftButton:
-            point,start=self._card_press;delta=event.globalPosition().toPoint()-point
+            point,start,pet_start=self._card_press;pointer=event.globalPosition().toPoint();delta=pointer-point
             if delta.manhattanLength()>5 or self._card_dragged:
-                self._card_dragged=True;owner=self.owner_pet();owner.move_card(start+delta);return True
+                owner=self.owner_pet()
+                if pet_start is None:owner.move_card(start+delta)
+                else:
+                    if not self._card_dragged:
+                        owner.stop_walk();owner.throwing=False;owner.edge_dock.clear(immediate=True)
+                    owner.move(owner.constrained_position(pet_start+delta,pointer))
+                    self._editor_positioned=False;owner.position_bubble()
+                self._card_dragged=True;return True
         return False
     def card_pointer_release(self):
-        dragged=self._card_dragged;self._card_press=None;self._card_dragged=False
-        if dragged:self.owner_pet().save_settings()
+        dragged=self._card_dragged;press=self._card_press;self._card_press=None;self._card_dragged=False
+        if dragged:
+            owner=self.owner_pet()
+            if press[2] is not None:owner.remember_wander_home()
+            owner.save_settings()
         return dragged
     def mousePressEvent(self,event):
         if not self.card_pointer_press(event):super().mousePressEvent(event)

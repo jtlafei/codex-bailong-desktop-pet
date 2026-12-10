@@ -1078,7 +1078,9 @@ class DesktopPet(EnhancedPet):
         if report and getattr(report,'_host_closing',False) and not getattr(getattr(self,'drag_panel',None),'active',False):return
         if self.enhanced_ready and (self.bubble.size_transition.running or self.bubble.size_transition.preparing or self.bubble.size_transition.landing.image is not None):return
         if self.enhanced_ready and (self.settings.get('panel_detached') or self._materials_missing or not self.settings.get('character_visible',True)):
-            self.bubble.move(self.card_geometry(self.bubble.content.size()).topLeft())
+            if self.bubble.panel_page=='settings' and not self._materials_missing and self.settings.get('character_visible',True):
+                self.bubble.move(self.bubble.content_geometry().topLeft());self.bubble._editor_positioned=True
+            else:self.bubble.move(self.card_geometry(self.bubble.content.size()).topLeft())
             if not self.card_surface_visible():self.bubble.hide()
             else:self.sync_attached_panel_stack()
             return
@@ -1087,6 +1089,7 @@ class DesktopPet(EnhancedPet):
             self.bubble.move(edge.card_geometry(self.bubble.content.size()).topLeft())
             self.sync_attached_panel_stack()
             return
+        if self.dragging and self.bubble.panel_page=='settings':self.bubble._editor_positioned=False
         if self.enhanced_ready and self.bubble.panel_page!='status' and self.bubble._editor_positioned:
             if not self.card_surface_visible():self.bubble.hide()
             return
@@ -1127,7 +1130,6 @@ class DesktopPet(EnhancedPet):
     def show_panel(self,panel):
         if not panel.isWindow():
             if self._focus_hidden:self._focus_editor_override=True
-            if not self.bubble.enabled:self.set_option('bubble',True)
             self.stop_walk();self.throwing=False;self._desktop_hidden=False;self.apply_surface_visibility()
             # First activation can synchronously polish the native editor and
             # take a full frame. Do it before the snapshot animation starts so
@@ -1171,12 +1173,18 @@ class DesktopPet(EnhancedPet):
             'walk':lambda:self.set_option('wandering',not self.settings['wandering']),'quit':self.close}
         commands[command]()
     def menu_command(self,menu,command):
-        labels={'status':'查看状态','settings':'桌宠设置…','chat':'和白龙聊天…',
+        labels={'status':'查看状态','settings':'桌宠设置…',
             'visible':'显示桌面组件' if self._desktop_hidden else '隐藏全部组件','recover':'找回组件并关闭穿透','character':'显示人物',
             'mode_auto':'自动 / 正常卡片','mode_mini':'胶囊模式','mode_minimal':'极简：额度百分比',
             'position':'回到当前屏幕右下角','pin':'始终置顶','lock':'锁定人物位置（含拖动）',
             'through':'鼠标穿透（从托盘恢复）','bubble':'显示面板','detach':'面板位置独立于人物','quit':'退出桌宠',
             'walk':('自主走动（位置已锁定）' if self.settings['no_move'] else '暂停自主走动' if self.settings['wandering'] else '恢复自主走动')}
+        if command=='chat':
+            character=self.manifest.get('character')
+            name=character.strip() if isinstance(character,str) else ''
+            if not name and self.settings.get('character','builtin')=='builtin':name='白龙娘'
+            name=name.replace('&','&&')
+            labels['chat']=f'和{name}聊天…' if name else '聊天…'
         action=menu.addAction(labels[command]);action.setObjectName('command_'+command)
         key={'character':'character_visible','pin':'on_top','lock':'no_move','through':'mouse_through','bubble':'bubble','detach':'panel_detached'}.get(command)
         if key:action.setCheckable(True);action.setChecked(self.settings[key])
@@ -1340,6 +1348,15 @@ class DesktopPet(EnhancedPet):
         old_missing=self._materials_missing
         preference_keys=('scale','playback_speed','talk_lines')
         self.settings['character_preferences'][old[4]]={k:copy.deepcopy(self.settings[k]) for k in preference_keys}
+        preferences=dict(self.settings['character_preferences'].get(key,{}),character=key)
+        from theme_catalog import CHARACTER_THEMES
+        name=m.get('character')
+        name=name.strip() if isinstance(name,str) else ''
+        theme='bailong' if key=='builtin' else CHARACTER_THEMES.get(name)
+        if theme:
+            if key!=old[4] or (not self.settings.get('character_theme_initialized') and self.settings['theme']=='bailong'):
+                preferences['theme']=theme
+            preferences['character_theme_initialized']=True
         self.stop_walk();self.throwing=False;self.gate.state='idle'
         self.sustained.cancel();self.continuous.clear()
         try:
@@ -1347,13 +1364,13 @@ class DesktopPet(EnhancedPet):
             self._materials_missing=False
             self.reactions.set_actions(item['id'] for item in all_items(m))
             self.idle()
+            if 'theme' in preferences and self.settings_dialog and self._theme_preview is not None:self.settings_dialog.end_theme_preview()
+            self.apply_settings(preferences)
         except Exception:
             self.asset_root,self.manifest,self.idles,self.variants,_=old
             self._materials_missing=old_missing
             self.reactions.set_actions(item['id'] for item in all_items(self.manifest))
             self.gate.state='idle';self.idle();raise
-        self.settings['character']=key
-        self.apply_settings(self.settings['character_preferences'].get(key,{}))
         if self.bubble.report:self.bubble.report.animation.stop();self.bubble.report.hide()
         if self.chat_window:self.chat_window.shutdown();self.chat_window.deleteLater();self.chat_window=None
 
