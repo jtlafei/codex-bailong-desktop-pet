@@ -675,6 +675,98 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(tail.reducer.active_count(), 0)
         self.assertTrue(any(e['state'] == 'idle' and e['active'] == 0 for e in reconciled))
 
+    def test_dual_source_quota_summary_details_worker_and_five_second_carousel(self):
+        import os
+        os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+        from PySide6.QtGui import QFontMetricsF
+        from PySide6.QtWidgets import QApplication
+        from desktop import DesktopPet
+        from island_widgets import MinimalQuota
+        from pet import QuotaWorker
+        from quota_summary_data import quota_items, quota_detail_items
+
+        app = QApplication.instance() or QApplication([])
+        now = time.time()
+        dual_windows = [
+            dict(name='5小时', remaining=97.0, resetsAt=now + 7200, plan='pro', source='codex'),
+            dict(name='一周', remaining=88.0, resetsAt=now + 300000, plan='pro', source='codex'),
+            dict(name='5小时', remaining=77.4, resetsAt=now + 10800, plan='antigravity', source='antigravity'),
+            dict(name='一周', remaining=82.4, resetsAt=now + 400000, plan='antigravity', source='antigravity'),
+        ]
+
+        # Summary card shows Codex + Antigravity primary rows; detail tab shows all 4 windows.
+        summary = quota_items(dual_windows, now=now)
+        self.assertEqual([(i['label'], i['display']) for i in summary], [('Codex', '97%'), ('Antigravity', '77.4%')])
+        details = quota_detail_items(dual_windows, now=now)
+        self.assertEqual(len(details), 4)
+        self.assertEqual([(i['source'], i['name']) for i in details], [('codex', '5小时'), ('codex', '一周'), ('antigravity', '5小时'), ('antigravity', '一周')])
+
+        # MinimalQuota runs a 5-second carousel when visible, fits inside inner ring, and stops when hidden.
+        ball = MinimalQuota(dual_windows, '')
+        try:
+            self.assertEqual(ball._carousel_timer.interval(), 5000)
+            self.assertFalse(ball._carousel_timer.isActive())
+            ball.show()
+            app.processEvents()
+            self.assertTrue(ball._carousel_timer.isActive())
+            self.assertEqual((ball._source_tag, ball.value_text()), ('CDX', '97%'))
+            self.assertIn('Codex', ball.toolTip())
+            self.assertIn('Antigravity', ball.toolTip())
+            ball.advance_carousel()
+            self.assertEqual((ball._source_tag, ball.value_text()), ('AGY', '77%'))
+            # Both main value and CDX/AGY tag fit safely inside inner ring (radius < 13.6).
+            tag_font, tag_text, tag_origin = ball._tag_run
+            tb = QFontMetricsF(tag_font).tightBoundingRect(tag_text).translated(tag_origin)
+            for pt in (tb.topLeft(), tb.topRight(), tb.bottomLeft(), tb.bottomRight()):
+                self.assertLess((pt.x() - 20) ** 2 + (pt.y() - 20) ** 2, 13.6 ** 2)
+            ball.hide()
+            self.assertFalse(ball._carousel_timer.isActive())
+        finally:
+            ball.close()
+            ball.deleteLater()
+            app.processEvents()
+
+        # QuotaWorker(quota_source='both') merges both and tolerates single-side failure.
+        worker = QuotaWorker(quota_source='both')
+        with patch('pet.read_quota', return_value={'raw': True}), \
+             patch('pet.quota_windows', return_value=[dict(name='5小时', remaining=95.0, resetsAt=now + 3600)]), \
+             patch('antigravity_adapter.read_antigravity_quota', return_value=[dict(name='5小时', remaining=77.4, resetsAt=now + 7200, source='antigravity')]):
+            merged = worker._run_both()
+            self.assertEqual(len(merged), 2)
+            self.assertEqual(worker.partial_note, '')
+        worker2 = QuotaWorker(quota_source='both')
+        with patch('pet.read_quota', return_value={'raw': True}), \
+             patch('pet.quota_windows', return_value=[dict(name='5小时', remaining=95.0, resetsAt=now + 3600)]), \
+             patch('antigravity_adapter.read_antigravity_quota', side_effect=AntigravityQuotaError('missing', 'cli_missing')):
+            partial = worker2._run_both()
+            self.assertEqual(len(partial), 1)
+            self.assertEqual(partial[0]['source'], 'codex')
+            self.assertIn('agy', worker2.partial_note)
+
+        # Effective quota source 'both' when activity_source='both' & quota_source='auto', and session updates preserve Antigravity.
+        r = self.root / 'dual_quota_pet'
+        r.mkdir(parents=True, exist_ok=True)
+        patches = [patch(m + '.' + k, r / ('settings.json' if k == 'CONFIG' else '')) for m in ('desktop', 'enhanced') for k in ('CONFIG', 'STATE_DIR')]
+        for p in patches:
+            p.start()
+        pet = None
+        try:
+            pet = DesktopPet(monitor=False)
+            pet.apply_settings(dict(wandering=False, random_actions=False, activity_source='both', quota_source='auto'), save=False)
+            self.assertEqual(pet.effective_quota_source(), 'both')
+            pet.update_quota(dual_windows, now, 'live')
+            # Incoming Codex session update updates Codex while preserving Antigravity windows.
+            pet.update_quota([dict(name='5小时', remaining=91.0, resetsAt=now + 7200)], now + 10, 'session')
+            sources = {w.get('source'): w.get('remaining') for w in pet.quota_windows}
+            self.assertEqual(sources.get('codex'), 91.0)
+            self.assertEqual(sources.get('antigravity'), 82.4)
+        finally:
+            if pet is not None:
+                pet.close()
+                app.processEvents()
+            for p in reversed(patches):
+                p.stop()
+
 
 if __name__ == '__main__':
     unittest.main()

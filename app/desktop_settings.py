@@ -220,7 +220,7 @@ class SettingsDialog(QDialog):
         motion.currentIndexChanged.connect(lambda:self.edited('ui_animation_mode'))
         layout_group=group('显示内容')
         for index,(key,title) in enumerate((('character_visible','显示人物'),('bubble','显示面板'),
-            ('task_hint_visible','显示任务气泡'),('quota_visible','显示额度和重置时间'),('panel_detached','面板与人物分离'))):
+            ('task_hint_visible','显示任务气泡'),('system_notifications','系统右下角通知'),('quota_visible','显示额度和重置时间'),('panel_detached','面板与人物分离'))):
             if index:layout_group.addSpacing(1)
             control=SettingsSwitchRow(title);control.setFixedHeight(31);control.setProperty('separated',bool(index));layout_group.addWidget(control)
             self.fields[key]=control;self.field_tabs[key]=0;self.field_titles[key]=title;control.toggled.connect(lambda checked,key=key:self.edited(key))

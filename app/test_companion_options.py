@@ -97,6 +97,28 @@ class Changes(unittest.TestCase):
   self.assertLessEqual(abs(ball_r.bottom()-body_r.bottom()),1)
   self.assertFalse(ball_r.intersects(body_r));self.assertFalse(ball_r.intersects(hint_r))
 
+ def test_system_notifications_default_off_and_can_be_enabled_in_settings(self):
+  p=self.pet
+  self.assertFalse(p.settings['system_notifications'])
+  sent=[]
+  class DummyTray:
+   def silentMessage(self,title,text):sent.append((title,text))
+  original_tray=p.tray
+  try:
+   p._tray_shell_enabled=True;p.tray=DummyTray()
+   p.notify('Antigravity 任务已完成','测试任务')
+   self.assertEqual(sent,[])
+   self.assertEqual(len(p.notify_history),1)
+   p.open_settings();dialog=p.settings_dialog
+   self.assertFalse(dialog.fields['system_notifications'].isChecked())
+   dialog.fields['system_notifications'].setChecked(True);dialog.apply()
+   saved=json.loads((Path(self.tmp.name)/'settings.json').read_text(encoding='utf-8'))
+   self.assertTrue(saved['system_notifications'])
+   p.notify('Antigravity 任务已完成','开启后测试')
+   self.assertEqual(sent,[('Antigravity 任务已完成','开启后测试')])
+  finally:
+   p.tray=original_tray;p._tray_shell_enabled=False
+
  def speaking_task(self):
   p=self.pet;p.apply_settings(dict(bubble_mode='auto',self_talk=True,talk_quiet=False,wandering=False,random_actions=False,status_actions=False),save=False)
   p.on_activity(dict(kind='status',session='speech-test',state='working',active=1,title='测试会话',display='正在编辑文件'))

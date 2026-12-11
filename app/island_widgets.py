@@ -19,6 +19,13 @@ ICON_OPTICAL_Y=1  # Match the caption's optical center without moving the whole 
 def valid_percent(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) and 0<=value<=100
 
+def split_quota_sources(windows):
+    items=[w for w in (windows or []) if isinstance(w,dict)]
+    codex=[w for w in items if w.get('source')!='antigravity']
+    agy=[w for w in items if w.get('source')=='antigravity']
+    return codex,agy
+
+
 def selected_quota(windows,now=None):
     now=time.time() if now is None else now
     five=next((w for w in windows if w.get('name')=='5小时'),None)
@@ -135,27 +142,68 @@ class StatusIsland(QWidget):
 
 class QuotaSatellite(QToolButton):
     resetDue=Signal(float)
+    CAROUSEL_MS=5000
     def __init__(self,windows,caption,parent=None):
         super().__init__(parent);self.setObjectName('island_quota')
         self.setFixedSize(38,38);self.setCursor(Qt.CursorShape.PointingHandCursor);self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.reveal=ChartReveal(self)
         self._reveal_resume_ms=None
         self.window=None;self.reset=None;self._dial_theme=None
+        self._carousel_items=[];self._carousel_index=0;self._source_tag=''
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self._due)
+        self._carousel_timer=QTimer(self);self._carousel_timer.setTimerType(Qt.TimerType.CoarseTimer)
+        self._carousel_timer.setInterval(self.CAROUSEL_MS);self._carousel_timer.timeout.connect(self.advance_carousel)
         self.set_data(windows,caption)
     def set_data(self,windows,caption):
         self.windows=windows;self.caption=caption
-        selected=selected_quota(windows);theme=theme_revision()
-        if selected!=self.window or theme!=self._dial_theme:
-            self.window=selected;self._dial_theme=theme
-            value=selected.get('remaining')
-            exact=f'{value:g}%' if valid_percent(value) else '等待更新' if selected.get('pending') else '未知'
-            self.setAccessibleName(selected.get('name','额度')+'剩余 '+exact+'；点击展开详情')
+        codex_wins,agy_wins=split_quota_sources(windows)
+        if codex_wins and agy_wins:
+            self._carousel_items=[('CDX',selected_quota(codex_wins)),('AGY',selected_quota(agy_wins))]
+            self._carousel_index=self._carousel_index%len(self._carousel_items)
+            tag,selected=self._carousel_items[self._carousel_index]
+        else:
+            self._carousel_items=[];self._carousel_index=0
+            tag='';selected=selected_quota(windows)
+        theme=theme_revision()
+        if selected!=self.window or tag!=self._source_tag or theme!=self._dial_theme:
+            self.window=selected;self._source_tag=tag;self._dial_theme=theme
+            self._sync_accessible()
             self._prepare_dial();self.update()
-        five=next((w for w in windows if w.get('name')=='5小时'),None)
-        reset=epoch((five or self.window).get('resetsAt'))
+        else:
+            self._sync_accessible()
+        resets=[epoch(w.get('resetsAt')) for w in (windows or []) if isinstance(w,dict)]
+        resets=[r for r in resets if r is not None and r>time.time()]
+        reset=min(resets) if resets else epoch(self.window.get('resetsAt'))
         if reset!=self.reset:
             self.reset=reset;self._schedule_reset()
+        self._sync_carousel_timer()
+    def _sync_accessible(self):
+        if len(self._carousel_items)>1:
+            parts=[]
+            for tag,win in self._carousel_items:
+                label='Codex' if tag=='CDX' else 'Antigravity'
+                val=win.get('remaining')
+                exact=f'{val:g}%' if valid_percent(val) else '等待更新' if win.get('pending') else '未知'
+                parts.append(f'{label} {win.get("name","额度")} {exact}')
+            summary='；'.join(parts)
+            self.setAccessibleName(summary+'；点击展开详情')
+            self.setToolTip('\n'.join(parts))
+        else:
+            value=self.window.get('remaining')
+            exact=f'{value:g}%' if valid_percent(value) else '等待更新' if self.window.get('pending') else '未知'
+            self.setAccessibleName(self.window.get('name','额度')+'剩余 '+exact+'；点击展开详情')
+            if self.toolTip():self.setToolTip('')
+    def _sync_carousel_timer(self):
+        if len(self._carousel_items)>1 and self.isVisible():
+            if not self._carousel_timer.isActive():self._carousel_timer.start()
+        elif self._carousel_timer.isActive():
+            self._carousel_timer.stop()
+    def advance_carousel(self):
+        if len(self._carousel_items)<=1:return
+        self._carousel_index=(self._carousel_index+1)%len(self._carousel_items)
+        tag,selected=self._carousel_items[self._carousel_index]
+        self.window=selected;self._source_tag=tag
+        self._prepare_dial();self.update()
     def _schedule_reset(self):
         self.timer.stop()
         if self.reset and self.isVisible():
@@ -164,7 +212,7 @@ class QuotaSatellite(QToolButton):
         super().showEvent(event)
         # The bubble owns reveal preparation while the native canvas lands.
         if self.reveal.pending or self._reveal_resume_ms is not None:QTimer.singleShot(0,self,self.start_reveal)
-        self._schedule_reset()
+        self._schedule_reset();self._sync_carousel_timer()
     def begin_reveal(self):self._reveal_resume_ms=None;self.reveal.prepare()
     def start_reveal(self):
         transition=getattr(QWidget.window(self),'size_transition',None)
@@ -175,7 +223,7 @@ class QuotaSatellite(QToolButton):
             play_animation(self.reveal.animation);self.reveal.animation.setCurrentTime(elapsed);return
         self.reveal.start()
     def hideEvent(self,event):
-        self.timer.stop()
+        self.timer.stop();self._carousel_timer.stop()
         if self.reveal.animation.state()==self.reveal.animation.State.Running:self._reveal_resume_ms=self.reveal.animation.currentTime()
         self.reveal.stop();super().hideEvent(event)
     def _due(self):self.resetDue.emit(self.reset)
@@ -189,21 +237,31 @@ class QuotaSatellite(QToolButton):
         # Cache all text measurements; reveal frames only change the arc span.
         self._label=self.value_text()
         number=self._label.removesuffix('%');suffix='%' if self._label.endswith('%') else ''
-        small=ui_font(11);small.setPixelSize(9)
-        for size in (12,11,10):
+        dual=bool(self._source_tag)
+        small=ui_font(11);small.setPixelSize(8 if dual else 9)
+        sizes=(10,9) if dual else (12,11,10)
+        limit=24.0 if dual else 27.6
+        for size in sizes:
             main=ui_font(size);main.setPixelSize(size);main.setWeight(QFont.Weight.Medium);main.setStretch(100)
             metrics=QFontMetricsF(main);bounds=metrics.tightBoundingRect(number)
             suffix_x=metrics.horizontalAdvance(number)+.6
             if suffix:bounds=bounds.united(QFontMetricsF(small).tightBoundingRect(suffix).translated(suffix_x,0))
-            if bounds.width()**2+bounds.height()**2<=27.6**2:break
-        origin=QPointF(20-bounds.center().x(),20-bounds.center().y())
+            if bounds.width()**2+bounds.height()**2<=limit**2:break
+        center_y=17.4 if dual else 20.0
+        origin=QPointF(20-bounds.center().x(),center_y-bounds.center().y())
         self._text_runs=[(main,number,origin)]
         if suffix:self._text_runs.append((small,suffix,origin+QPointF(suffix_x,0)))
+        self._tag_run=None
+        if dual:
+            tag_font=ui_font(8);tag_font.setPixelSize(6);tag_font.setWeight(QFont.Weight.DemiBold)
+            tb=QFontMetricsF(tag_font).tightBoundingRect(self._source_tag)
+            self._tag_run=(tag_font,self._source_tag,QPointF(20-tb.center().x(),26.8-tb.center().y()))
         self._label_bounds=bounds.translated(origin)
         value=self.window.get('remaining')
         self._fraction=value/100 if valid_percent(value) else 0.
         from theme_registry import palette,quota_ring_color
         colors=palette();self._color=QColor(quota_ring_color(value if valid_percent(value) else None))
+        self._tag_color=QColor(theme_color(ON_ISLAND));self._tag_color.setAlpha(185)
         self._arc=QRectF(5,5,30,30)
         self._track_pen=QPen(QColor(theme_color(colors['pillTrack'])),2.8,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap)
         self._value_pen=QPen(self._color,2.8,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap)
@@ -220,6 +278,9 @@ class QuotaSatellite(QToolButton):
         p.setPen(QColor(theme_color(ON_ISLAND)))
         for font,text,origin in self._text_runs:
             p.setFont(font);p.drawText(origin,text)
+        if self._tag_run is not None:
+            font,text,origin=self._tag_run
+            p.setPen(self._tag_color);p.setFont(font);p.drawText(origin,text)
 
 class MinimalQuota(QuotaSatellite):
     """A single readable quota circle; dragging never expands the panel."""

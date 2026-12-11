@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QWidget,QLabel,QVBoxLayout,QHBoxLayout,QTabWidget,
 from compact_bubble import font,FONT_CSS,source_button,Announcement,action_button
 from reset_watch import pending_reset,schedule_text,account_reset_text,local_time,SOURCE_URL
 from ring_widgets import draw_metric_icon
-from quota_summary_data import quota_items,today_tokens
+from quota_summary_data import quota_items,quota_detail_items,today_tokens
 from report_dates import quota_local_time,quota_zone_name
 from ui_theme import hide_scrollbars
 from token_calendar import compact_tokens
@@ -129,12 +129,17 @@ class DetailsTabs(QTabWidget):
         set_theme_style(help_button,'QToolButton{color:#706879;border:0;background:transparent;border-radius:6px;}QToolButton:hover{background:#eee7f5;}QToolButton:checked{background:#eae2f2;}')
         help_button.clicked.connect(bubble.show_explanations)
         help_button.move(max(0,self.width()-22),0)
-        items=quota_items(bubble.windows)
+        items=quota_detail_items(bubble.windows)
+        dual=any(i.get('source')=='antigravity' for i in items) and any(i.get('source')!='antigravity' for i in items)
         for item in items:
-            title={'一周':'本周窗口','5小时':'5 小时窗口'}.get(item['name'],item['name']+'窗口')
+            base={'一周':'本周窗口','5小时':'5 小时窗口'}.get(item['name'],item['name']+'窗口')
+            title=(('Antigravity ' if item.get('source')=='antigravity' else 'Codex ')+base) if dual else base
             sub=quota_reset_subtitle(item)
-            source=next((window for window in (bubble.windows or []) if isinstance(window,dict) and window.get('name')==item['name']),{})
-            plan=source.get('plan');plan=plan.strip().upper()[:30] if isinstance(plan,str) else ''
+            plan=item.get('plan')
+            if not isinstance(plan,str):
+                source=next((window for window in (bubble.windows or []) if isinstance(window,dict) and window.get('name')==item['name'] and (window.get('source') or 'codex')==item.get('source','codex')),{})
+                plan=source.get('plan')
+            plan=plan.strip().upper()[:30] if isinstance(plan,str) else ''
             quota.addWidget(DetailRow(title,sub,item['display'],plan))
         caption=bubble.quota_caption or ('账户额度尚未提供，未知不代表 0%。' if not bubble.windows else '')
         if caption:quota.addWidget(detail_label(caption,10,True))

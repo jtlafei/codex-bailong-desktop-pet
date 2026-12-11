@@ -658,7 +658,9 @@ class EnhancedPet(Pet):
     def effective_quota_source(self):
         selected=self.settings.get('quota_source','auto')
         if selected in ('codex','antigravity'):return selected
-        return 'antigravity' if self.settings.get('activity_source')=='antigravity' else 'codex'
+        activity=self.settings.get('activity_source','codex')
+        if activity=='both':return 'both'
+        return 'antigravity' if activity=='antigravity' else 'codex'
 
     def restart_activity(self):
         if self.closing or self.activity is None:return
@@ -700,18 +702,24 @@ class EnhancedPet(Pet):
         self.play(self.manifest['quotaAnimation'],'quota')
         self.bubble.show_quota=True
         self.bubble.enabled=True
-        self.say('正在读取 Antigravity 剩余额度…' if self.effective_quota_source()=='antigravity' else '正在读取 Codex 剩余额度…',3000)
+        src=self.effective_quota_source()
+        self.say('正在读取 Codex 与 Antigravity 剩余额度…' if src=='both' else '正在读取 Antigravity 剩余额度…' if src=='antigravity' else '正在读取 Codex 剩余额度…',3000)
         self.refresh_quota(manual=True)
 
     def quota_ready(self,windows):
         run=self.quota_runs.active
+        partial_note=getattr(self.worker,'partial_note','') if self.worker is not None else ''
         self.quota_inflight=False
         self.bubble.set_quota_busy(False)
         self.worker=None
         known=any(isinstance(w.get('remaining'),(int,float)) for w in windows)
         if not known and self.quota_windows:
-            self.render_quota('接口未提供额度数值 · 下方为上次记录')
-        else:self.update_quota(windows,time.time(),'live')
+            self.render_quota('接口未提供额度数值，下方为上次记录')
+        else:
+            self.update_quota(windows,time.time(),'live')
+            if partial_note:
+                when=time.strftime('%H:%M',time.localtime(self.quota_observed))
+                self.render_quota(f'额度 接口 {when}（{partial_note}）')
         self.quota_runs.complete(run)
         self.refresh_flow.result('quota',run,known)
 
@@ -749,18 +757,26 @@ class EnhancedPet(Pet):
         self.refresh_flow.result('quota',run,False)
 
     def update_quota(self,windows,observed,source):
-        if source=='session' and self.effective_quota_source()=='antigravity':return
+        eff=self.effective_quota_source()
+        if source=='session' and eff=='antigravity':return
         if source=='session' and observed<self.quota_observed:return
-        agy_quota=any(w.get('source')=='antigravity' for w in windows)
-        if not agy_quota:
-            if source=='live':self._recent_live_quota=([dict(w) for w in windows],observed)
+        windows=[dict(w) for w in (windows or [])]
+        if source=='session' and eff=='both':
+            codex_incoming=[dict(w,source='codex') for w in windows if w.get('source')!='antigravity']
+            agy_existing=[dict(w) for w in self.quota_windows if w.get('source')=='antigravity']
+            windows=codex_incoming+agy_existing
+        codex_windows=[dict(w) for w in windows if w.get('source')!='antigravity']
+        agy_windows=[dict(w) for w in windows if w.get('source')=='antigravity']
+        if codex_windows:
+            if source=='live':self._recent_live_quota=([dict(w) for w in codex_windows],observed)
             elif source=='session':
                 from quota_history import inherit_live_plan
-                windows=inherit_live_plan(windows,getattr(self,'_recent_live_quota',None),observed)
-            self.local_reset_evidence.observe(windows,observed,source,self.bubble.reset_snapshot)
+                codex_windows=inherit_live_plan(codex_windows,getattr(self,'_recent_live_quota',None),observed)
+                windows=codex_windows+agy_windows
+            self.local_reset_evidence.observe(codex_windows,observed,source,self.bubble.reset_snapshot)
             if source=='live' and self.activity:
                 from week_cycle import context
-                cycle=context(windows,self.local_reset_evidence.state,observed,source)
+                cycle=context(codex_windows,self.local_reset_evidence.state,observed,source)
                 self.activity.set_week_cycle(cycle)
             self.bubble.reset_snapshot=self.local_reset_evidence.decorate(self.bubble.reset_snapshot)
         self.quota_windows=windows
@@ -768,11 +784,12 @@ class EnhancedPet(Pet):
         self.quota_source=source
         self.render_quota()
         for window in windows:
-            key=(window['name'],window.get('resetsAt'))
+            src_tag=window.get('source') or 'codex'
+            key=(src_tag,window['name'],window.get('resetsAt'))
             value=window.get('remaining')
             if value is not None and value<=15 and key not in self.low_notified:
                 self.low_notified.add(key)
-                self.notify('Antigravity 额度提醒' if agy_quota else 'Codex 额度提醒',f"{window['name']}额度仅剩 {value:g}%")
+                self.notify('Antigravity 额度提醒' if src_tag=='antigravity' else 'Codex 额度提醒',f"{window['name']}额度仅剩 {value:g}%")
 
     def render_quota(self,caption=None):
         age=max(0,time.time()-self.quota_observed)
@@ -838,11 +855,25 @@ class EnhancedPet(Pet):
         self._tray_quota_hint=self._tray_quota_text(window,value,valid)
         if self.tray.toolTip():self.tray.setToolTip('')
         if hasattr(self,'tray_hover'):
-            name={'一周':'周','5小时':'5小时'}.get(window.get('name'),'')
-            amount=f'{value:g}%' if valid else ('待刷新' if window.get('pending') else '未知')
-            title=f'{name}额度 {amount}'
-            reset=local_time(window.get('resetsAt'))
-            self.tray_hover.set_text(title,'下次重置 '+reset if reset else '重置时间未知')
+            from island_widgets import split_quota_sources,selected_quota,valid_percent
+            codex_wins,agy_wins=split_quota_sources(self.quota_windows or [])
+            if codex_wins and agy_wins:
+                cw=selected_quota(codex_wins);aw=selected_quota(agy_wins)
+                cv=cw.get('remaining');av=aw.get('remaining')
+                c_txt=f'{round(float(cv),1):g}%' if valid_percent(cv) else '未知'
+                a_txt=f'{round(float(av),1):g}%' if valid_percent(av) else '未知'
+                c_reset=local_time(cw.get('resetsAt'));a_reset=local_time(aw.get('resetsAt'))
+                title=f'Codex {c_txt} / 反重力 {a_txt}'
+                parts=[]
+                if c_reset:parts.append('Codex '+c_reset)
+                if a_reset:parts.append('反重力 '+a_reset)
+                self.tray_hover.set_text(title,'\n'.join(parts) if parts else '重置时间未知')
+            else:
+                name={'一周':'周','5小时':'5小时'}.get(window.get('name'),'')
+                amount=f'{value:g}%' if valid else ('待刷新' if window.get('pending') else '未知')
+                title=f'{name}额度 {amount}'
+                reset=local_time(window.get('resetsAt'))
+                self.tray_hover.set_text(title,'下次重置 '+reset if reset else '重置时间未知')
             self.tray_hover.ensure_hook()
 
     def _maintain_tray_history(self):
@@ -1047,6 +1078,7 @@ class EnhancedPet(Pet):
 
     def notify(self,title,text):
         self.notify_history.append({'title':title,'at':time.time()})
+        if not self.settings.get('system_notifications',False):return
         if not getattr(self,'_tray_shell_enabled',False):return
         if sys.platform=='win32':
             # Qt's showMessage has no silent option. Never fall back to an audible alert.

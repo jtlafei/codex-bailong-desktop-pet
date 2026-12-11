@@ -902,7 +902,8 @@ class DesktopPet(EnhancedPet):
         if changing_theme:self._theme_preview=None;self._theme_preview_pending=False
         if any(previous[key]!=self.settings[key] for key in ('commentary','task_hint_visible')):self.refresh_task_hint()
         prev_quota_src=previous.get('quota_source','auto')
-        prev_quota_eff=prev_quota_src if prev_quota_src in ('codex','antigravity') else ('antigravity' if previous.get('activity_source')=='antigravity' else 'codex')
+        prev_act=previous.get('activity_source','codex')
+        prev_quota_eff=prev_quota_src if prev_quota_src in ('codex','antigravity') else ('both' if prev_act=='both' else 'antigravity' if prev_act=='antigravity' else 'codex')
         if previous.get('activity_source','codex')!=self.settings.get('activity_source','codex'):
             self.restart_activity()
             if self.activity is not None:self.activity.request_tokens()

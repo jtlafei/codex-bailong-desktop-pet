@@ -39,7 +39,7 @@ class QuotaSummary(QWidget):
         self.expanded=expanded
         self.windows=[dict(w) for w in windows];self.caption=caption;self.clock=clock or time.time
         self.items=quota_items(self.windows,self.clock());self.cache=progress_cache if progress_cache is not None else {}
-        self.anomaly=None;self.week_index=next((i for i,w in enumerate(self.items) if w['name']=='一周'),None)
+        self.anomaly=None;self.week_index=next((i for i,w in enumerate(self.items) if w['name']=='一周' and w.get('source')!='antigravity'),None)
         self.alert_height=0
         self.alert_badge=QToolButton(self);self.alert_badge.setObjectName('week_quota_alert')
         self.alert_badge.installEventFilter(self)

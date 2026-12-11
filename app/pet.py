@@ -29,10 +29,37 @@ class QuotaWorker(QThread):
     ready=Signal(object)
     failed=Signal(object)
     def __init__(self,parent=None,manual=False,quota_source='codex'):
-        super().__init__(parent);self.cancel=threading.Event();self.manual=manual;self.quota_source=quota_source
+        super().__init__(parent);self.cancel=threading.Event();self.manual=manual;self.quota_source=quota_source;self.partial_note=''
+    def _run_both(self):
+        from antigravity_adapter import read_antigravity_quota
+        results={};errors={}
+        def fetch_codex():
+            try:
+                wins=quota_windows(read_quota(cancel=self.cancel,manual=self.manual))
+                results['codex']=[dict(w,source=w.get('source') or 'codex') for w in wins]
+            except Exception as err:errors['codex']=err
+        def fetch_agy():
+            try:
+                wins=read_antigravity_quota(cancel=self.cancel)
+                results['antigravity']=[dict(w,source='antigravity') for w in wins]
+            except Exception as err:errors['antigravity']=err
+        t1=threading.Thread(target=fetch_codex,name='BailongQuotaCodex',daemon=True)
+        t2=threading.Thread(target=fetch_agy,name='BailongQuotaAgy',daemon=True)
+        t1.start();t2.start();t1.join();t2.join()
+        combined=results.get('codex',[])+results.get('antigravity',[])
+        if combined:
+            if 'codex' in errors and not results.get('codex'):
+                self.partial_note='Codex 额度暂不可用'
+            elif 'antigravity' in errors and not results.get('antigravity'):
+                code=getattr(errors['antigravity'],'code',None)
+                self.partial_note='未安装 agy CLI' if code=='cli_missing' else 'agy 尚未登录' if code=='authentication' else 'Antigravity 额度暂不可用'
+            return combined
+        raise errors.get('codex') or errors.get('antigravity') or RuntimeError('额度暂不可用')
     def run(self):
         try:
-            if self.quota_source=='antigravity':
+            if self.quota_source=='both':
+                self.ready.emit(self._run_both())
+            elif self.quota_source=='antigravity':
                 from antigravity_adapter import read_antigravity_quota
                 self.ready.emit(read_antigravity_quota(cancel=self.cancel))
             else:

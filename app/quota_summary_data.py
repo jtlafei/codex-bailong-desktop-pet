@@ -28,10 +28,64 @@ def _percentage(value):
     return f'{value:.1f}'.rstrip('0').rstrip('.') + '%'
 
 
+def _build_item(window, now, *, label_override=None, id_prefix='quota:', source_tag=''):
+    name = window.get('name')
+    name = name if isinstance(name, str) and name.strip() else '额度'
+    stamp = epoch(window.get('resetsAt'))
+    expired = stamp is not None and stamp <= now
+    value = window.get('remaining')
+    valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+             and 0 <= value <= 100 and math.isfinite(value) and not expired)
+    remaining = float(value) if valid else None
+    display = _percentage(remaining) if valid else '—'
+    reset_text = ('待刷新' if expired else _countdown(stamp - now)) if stamp is not None else '重置时间未知'
+    prefix = f'{source_tag} ' if source_tag else ''
+    description = f'{prefix}{name}剩余额度：' + (f'{remaining:g}%' if valid else '暂不可用')
+    if stamp is not None:
+        precise = datetime.fromtimestamp(stamp, BEIJING).strftime('%Y-%m-%d %H:%M:%S')
+        description += f'\n重置时间：{precise}（北京时间）'
+    else:
+        description += '\n重置时间未知。'
+    if expired:
+        description += '\n重置时间已到，等待刷新额度；旧值不代表当前剩余量。'
+    if not valid:
+        description += '\n空轨道表示未知，不代表 0%。'
+    label = label_override or {'5小时': '5h剩余', '一周': '周剩余'}.get(name, name if len(name) <= 5 else name[:4] + '…')
+    return dict(id=id_prefix + name, name=name, label=label, remaining=remaining,
+                progress=remaining / 100 if valid else None, display=display,
+                low=valid and remaining <= 15, expired=expired, reset_at=stamp,
+                reset_text=reset_text, description=description,
+                source=window.get('source') or ('antigravity' if source_tag == 'Antigravity' else 'codex'),
+                plan=window.get('plan'))
+
+
+def _pick_primary(windows, now):
+    ordered = sorted(windows, key=lambda w: {'5小时': 0, '一周': 1}.get(w.get('name'), 2)
+                     if isinstance(w.get('name'), str) else 2)
+    five = next((w for w in ordered if w.get('name') == '5小时'), None)
+    week = next((w for w in ordered if w.get('name') == '一周'), None)
+    chosen = five or week or ordered[0]
+    if five and week:
+        stamp = epoch(five.get('resetsAt'))
+        val = five.get('remaining')
+        if not (stamp is not None and stamp <= now) and isinstance(val, (int, float)) and not isinstance(val, bool) and val == 0:
+            chosen = week
+    return chosen
+
+
 def quota_items(windows, now=None):
-    """At most two windows; an elapsed reset invalidates the old percentage."""
+    """At most two windows; dual-source shows Codex + Antigravity side-by-side rows."""
     now = time.time() if now is None else now
     source = [w for w in windows if isinstance(w, dict)] if isinstance(windows, (list, tuple)) else []
+    codex_wins = [w for w in source if w.get('source') != 'antigravity']
+    agy_wins = [w for w in source if w.get('source') == 'antigravity']
+    if codex_wins and agy_wins:
+        c_win = _pick_primary(codex_wins, now)
+        a_win = _pick_primary(agy_wins, now)
+        return [
+            _build_item(c_win, now, label_override='Codex', id_prefix='quota:codex:', source_tag='Codex'),
+            _build_item(a_win, now, label_override='Antigravity', id_prefix='quota:antigravity:', source_tag='Antigravity'),
+        ]
     ordered = sorted(source, key=lambda w: {'5小时': 0, '一周': 1}.get(w.get('name'), 2)
                      if isinstance(w.get('name'), str) else 2)
     result = []
@@ -42,34 +96,38 @@ def quota_items(windows, now=None):
         if name in seen:
             continue
         seen.add(name)
-        stamp = epoch(window.get('resetsAt'))
-        expired = stamp is not None and stamp <= now
-        value = window.get('remaining')
-        valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
-                 and 0 <= value <= 100 and math.isfinite(value) and not expired)
-        remaining = float(value) if valid else None
-        display = _percentage(remaining) if valid else '—'
-        reset_text = ('待刷新' if expired else _countdown(stamp - now)) if stamp is not None else '重置时间未知'
-        description = f'{name}剩余额度：' + (f'{remaining:g}%' if valid else '暂不可用')
-        if stamp is not None:
-            precise = datetime.fromtimestamp(stamp, BEIJING).strftime('%Y-%m-%d %H:%M:%S')
-            description += f'\n重置时间：{precise}（北京时间）'
-        else:
-            description += '\n重置时间未知。'
-        if expired:
-            description += '\n重置时间已到，等待刷新额度；旧值不代表当前剩余量。'
-        if not valid:
-            description += '\n空轨道表示未知，不代表 0%。'
-        label = {'5小时': '5h剩余', '一周': '周剩余'}.get(name, name if len(name) <= 5 else name[:4] + '…')
-        result.append(dict(id='quota:' + name, name=name, label=label, remaining=remaining,
-                           progress=remaining / 100 if valid else None, display=display,
-                           low=valid and remaining <= 15, expired=expired, reset_at=stamp,
-                           reset_text=reset_text, description=description))
+        result.append(_build_item(window, now))
         if len(result) == 2:
             break
     return result or [dict(id='quota:unknown', name='额度', label='额度剩余', remaining=None,
                           progress=None, display='—', low=False, expired=False, reset_at=None,
-                          reset_text='重置时间未知', description='账户额度尚未取得。\n空轨道表示未知，不代表 0%。')]
+                          reset_text='重置时间未知', description='账户额度尚未取得。\n空轨道表示未知，不代表 0%。',
+                          source='codex', plan=None)]
+
+
+def quota_detail_items(windows, now=None):
+    """All windows for the expanded details tab (up to 2 per source in dual-source mode)."""
+    now = time.time() if now is None else now
+    source = [w for w in windows if isinstance(w, dict)] if isinstance(windows, (list, tuple)) else []
+    codex_wins = [w for w in source if w.get('source') != 'antigravity']
+    agy_wins = [w for w in source if w.get('source') == 'antigravity']
+    if not (codex_wins and agy_wins):
+        return quota_items(source, now)
+    result = []
+    for tag, prefix, group in (('Codex', 'quota:codex:', codex_wins), ('Antigravity', 'quota:antigravity:', agy_wins)):
+        ordered = sorted(group, key=lambda w: {'5小时': 0, '一周': 1}.get(w.get('name'), 2)
+                         if isinstance(w.get('name'), str) else 2)
+        seen = set()
+        for window in ordered:
+            name = window.get('name')
+            name = name if isinstance(name, str) and name.strip() else '额度'
+            if name in seen:
+                continue
+            seen.add(name)
+            result.append(_build_item(window, now, id_prefix=prefix, source_tag=tag))
+            if len(seen) == 2:
+                break
+    return result
 
 
 def today_tokens(tokens, now=None, live=None):
