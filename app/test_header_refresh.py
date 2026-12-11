@@ -153,5 +153,44 @@ class HeaderRefreshTests(unittest.TestCase):
         self.event('working')
         self.assertEqual(self.bubble._status_title.text(),'Codex')
         self.assertEqual(self.bubble.roster.items['a']['waiting_reason'],'')
+    def test_dynamic_source_heading_and_ai_pet_editor_titles(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QWidget
+        b=self.bubble
+        owner=SimpleNamespace(
+            settings={'activity_source':'antigravity','quota_source':'auto'},
+            isVisible=lambda:True,
+            frameGeometry=lambda:QRect(0,0,100,100),
+            rect=lambda:QRect(0,0,100,100),
+            pos=lambda:QRect(0,0,100,100).topLeft(),
+            x=lambda:0,y=lambda:0,width=lambda:100,height=lambda:100,
+        )
+        b._owner=owner;b.roster.items.clear();b.status_indicator.unread=[];b.status_indicator.state='idle';b.status_indicator.waiting=False
+        b.redraw();settle(b)
+        self.assertEqual(b._status_title.text(),'Antigravity')
+        self.assertFalse(b._status_title.property('codexWordmark'))
+        self.assertIn('Antigravity',b._status_title.toolTip())
+        self.assert_header_fits()
+
+        owner.settings={'activity_source':'both','quota_source':'antigravity'}
+        b.refresh_status();settle(b)
+        self.assertEqual(b._status_title.text(),'Antigravity')
+
+        b.roster.observe(dict(session='antigravity:conv-1',state='working',active=1,text='处理中'))
+        owner.settings={'activity_source':'both','quota_source':'auto'}
+        b.refresh_status();settle(b)
+        self.assertEqual(b._status_title.text(),'Antigravity')
+
+        b.roster.observe(dict(session='codex-1',state='working',active=1,text='处理中'))
+        b.refresh_status();settle(b)
+        self.assertEqual(b._status_title.text(),'AI桌宠')
+
+        editor=QWidget();b.show_page('settings',editor);settle(b)
+        self.assertEqual(b.editor_title.text(),'AI桌宠 设置')
+        chat=QWidget();b.show_page('chat',chat);settle(b)
+        self.assertEqual(b.editor_title.text(),'AI桌宠 聊天')
+        b.return_to_status();settle(b)
+        editor.deleteLater();chat.deleteLater()
 
 if __name__=='__main__':unittest.main()

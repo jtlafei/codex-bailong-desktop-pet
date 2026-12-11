@@ -910,6 +910,8 @@ class DesktopPet(EnhancedPet):
         if prev_quota_eff!=self.effective_quota_source():
             self.quota_windows=[];self.quota_observed=0
             self.refresh_quota(manual=True)
+        if previous.get('activity_source','codex')!=self.settings.get('activity_source','codex') or prev_quota_src!=self.settings.get('quota_source','auto'):
+            self.bubble.refresh_status()
         changed={key:copy.deepcopy(value) for key,value in self.settings.items() if previous.get(key)!=value}
         if changed:
             self.settings_revision+=1;self.settingsChanged.emit(changed)
@@ -1324,7 +1326,12 @@ class DesktopPet(EnhancedPet):
         elif action=='report':self.open_report()
         elif action=='refresh':self.bubble.request_refresh_all()
     def open_assistant(self):
-        try:self.codex_navigation.open()
+        try:
+            if hasattr(self.bubble,'_status_brand') and self.bubble._status_brand()=='Antigravity':
+                from antigravity_adapter import open_antigravity
+                open_antigravity()
+            else:
+                self.codex_navigation.open()
         except OSError as error:self.say(str(error),6000)
     def open_conversation(self,session):
         self.recently_visited=getattr(self,'recently_visited',{});self.recently_visited[session]=time.monotonic()
@@ -1375,13 +1382,16 @@ class DesktopPet(EnhancedPet):
             self.updates.installing()
         except (OSError,ValueError,UpdateError) as error:self.updates.install_failed(str(error))
     def character_choices(self):
-        choices=[('builtin','白龙娘 · 内置')]
+        custom=[]
         for folder in sorted(self.character_dir.iterdir()):
             if not folder.is_dir() or folder.name.startswith('import-'):continue
             try:
-                m=json.loads((folder/'素材清单.json').read_text(encoding='utf-8'));choices.append((folder.name,m.get('character',folder.name)))
+                m=json.loads((folder/'素材清单.json').read_text(encoding='utf-8'));custom.append((folder.name,m.get('character',folder.name)))
             except (ValueError,OSError):pass
-        return choices
+        store=getattr(self,'material_store',None)
+        hide_builtin=(store is not None and store.current is None and bool(custom)
+                      and self.settings.get('character','builtin')!='builtin')
+        return custom if hide_builtin else [('builtin','白龙娘 · 内置')]+custom
     def switch_character(self,key):
         if not key:return
         if self._pending_material:raise ValueError('画质切换正在等待动作结束，请稍后切换角色')
@@ -1494,13 +1504,18 @@ class DesktopPet(EnhancedPet):
         try:plan=removal_plan(self.material_store)
         except (OSError,ValueError) as exc:self.materials.failed(str(exc));return
         size=sum(item['bytes'] for item in plan)/1048576
-        text=f'移除当前程序及素材缓存中的 {len(plan)} 个动画文件（约 {size:.0f} MB），仅保留卡片。\n之后可在这里重新下载。自定义角色不删除。\n旧回退版本保留，可能仍占用部分共享空间。'
+        using_custom=self.settings.get('character','builtin')!='builtin'
+        if using_custom:
+            text=f'移除内置白龙的 {len(plan)} 个动画文件（约 {size:.0f} MB），保留当前自定义角色继续使用。\n之后可在这里重新下载内置动画。自定义角色不删除。\n旧回退版本保留，可能仍占用部分共享空间。'
+        else:
+            text=f'移除当前程序及素材缓存中的 {len(plan)} 个动画文件（约 {size:.0f} MB），仅保留卡片。\n之后可在这里重新下载。自定义角色不删除。\n旧回退版本保留，可能仍占用部分共享空间。'
         if QMessageBox.question(self.settings_dialog,'移除动画资源',text)!=QMessageBox.StandardButton.Yes:return
         # Stop all readers before the worker unlinks any verified managed file.
-        self.apply_settings(dict(character_visible=False,bubble=True));self.stop_walk();self.sustained.cancel()
-        if self.player:self.player.close();self.player=None
-        self.cache.clear();self.pinned_frames.clear();self._materials_missing=True
-        self.settings['character']='builtin';self.save_settings();self.idle()
+        if not using_custom:
+            self.apply_settings(dict(character_visible=False,bubble=True));self.stop_walk();self.sustained.cancel()
+            if self.player:self.player.close();self.player=None
+            self.cache.clear();self.pinned_frames.clear();self._materials_missing=True
+            self.settings['character']='builtin';self.save_settings();self.idle()
         self.materials.remove(plan)
     def export_diagnostics(self):
         try:

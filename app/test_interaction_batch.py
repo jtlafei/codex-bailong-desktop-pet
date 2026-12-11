@@ -219,7 +219,8 @@ class InteractionTests(unittest.TestCase):
         self.pet.apply_settings(dict(bubble=False,panel_detached=False,ui_animation_mode='performance'))
         self.pet.move(40,100)
         self.settings();bubble=self.pet.bubble
-        self.assertEqual(bubble.x(),self.pet.geometry().right()+9)
+        body=bubble._attached_body(self.pet)
+        self.assertEqual(bubble.x(),body.right()+9)
         label=bubble.editor_title;position=label.mapToGlobal(label.rect().center());delta=QPoint(20,15)
         initial_pet,initial_panel=self.pet.pos(),bubble.pos()
         left=Qt.MouseButton.LeftButton;none=Qt.MouseButton.NoButton
@@ -230,7 +231,8 @@ class InteractionTests(unittest.TestCase):
             event=QMouseEvent(kind,QPointF(target.mapFromGlobal(point)),QPointF(point),button,buttons,Qt.KeyboardModifier.NoModifier)
             APP.sendEvent(target,event)
         self.assertEqual(self.pet.pos(),initial_pet+delta)
-        self.assertEqual(bubble.pos(),initial_panel+delta)
+        moved_body=bubble._attached_body(self.pet)
+        self.assertEqual(bubble.pos(),QPoint(moved_body.right()+9,moved_body.top()))
         self.assertFalse(self.pet.settings['panel_detached'])
 
     def test_detached_settings_reopens_beside_current_character_without_moving_its_anchor(self):
@@ -240,7 +242,8 @@ class InteractionTests(unittest.TestCase):
         pet.move(40,100);pet.move_card(QPoint(20,350))
         anchor=pet.settings['card_anchor'].copy()
         dialog=self.settings()
-        self.assertEqual(bubble.pos(),QPoint(pet.geometry().right()+9,pet.y()))
+        body=bubble._attached_body(pet)
+        self.assertEqual(bubble.pos(),QPoint(body.right()+9,body.top()))
         self.assertEqual(pet.settings['card_anchor'],anchor)
         initial_pet=pet.pos();new_panel=bubble.pos()+QPoint(15,20)
         pet.move_card(new_panel);pet.position_bubble()
@@ -249,7 +252,8 @@ class InteractionTests(unittest.TestCase):
         dragged_anchor=pet.settings['card_anchor'].copy()
         dialog.dismiss();settle(pet)
         pet.move(70,145);pet.open_settings();settle(pet)
-        self.assertEqual(bubble.pos(),QPoint(pet.geometry().right()+9,pet.y()))
+        reopened_body=bubble._attached_body(pet)
+        self.assertEqual(bubble.pos(),QPoint(reopened_body.right()+9,reopened_body.top()))
         self.assertEqual(pet.settings['card_anchor'],dragged_anchor)
 
     def test_shortcut_failure_restores_state_and_gives_visible_feedback(self):

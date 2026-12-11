@@ -90,9 +90,9 @@ class SettingsPresentationTests(unittest.TestCase):
             self.assertTrue(self.editor.rect().contains(footer.geometry()))
         self.assertFalse(any(b.text()=='返回' for b in self.editor.findChildren(QPushButton)))
         themes=self.editor.fields['theme'].buttons
-        self.assertEqual(len(themes),11)
-        self.assertEqual(sum(not button.isHidden() for button in themes),10)
-        self.assertTrue(all(not themes[index].isHidden() for index in (1,2)))
+        self.assertEqual(len(themes),12)
+        self.assertEqual(sum(not button.isHidden() for button in themes),11)
+        self.assertTrue(all(not themes[index].isHidden() for index in (1,2,3)))
     def test_category_and_roaming_subpage_have_body_transitions(self):
         from unittest.mock import patch
         with patch('settings_controls.motion_enabled',return_value=True):

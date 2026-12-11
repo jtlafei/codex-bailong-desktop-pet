@@ -91,7 +91,9 @@ class IntegratedCardTests(unittest.TestCase):
             self.assertEqual(len(set(heights)),1)
             card.animation.resume();card.complete()
     def test_update_notes_remain_visible_while_closing_and_respect_height_cap(self):
-        s=self.fixture.settings();s.tabs.setCurrentIndex(s.tabs.count()-1)
+        s=self.fixture.settings()
+        update_tab=next(i for i in range(s.tabs.count()) if s.tabs.widget(i).isAncestorOf(s.update_panel))
+        s.tabs.setCurrentIndex(update_tab)
         panel=s.update_panel;panel.controller.publish(notes='窗口过渡和内容交接。\n'*9)
         APP.processEvents();card=panel.disclosure;native=QRect(self.fixture.pet.bubble.geometry())
         panel.details_button.click();card.complete();APP.processEvents()

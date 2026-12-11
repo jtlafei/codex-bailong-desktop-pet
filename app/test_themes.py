@@ -24,6 +24,10 @@ class ThemeTests(unittest.TestCase):
     def test_all_presets_are_readable_and_starfield_uses_user_colors(self):
         self.assertEqual(PRESETS['orange_lady']['name'],'橙毛大小姐')
         self.assertEqual(PRESETS['big_fish']['name'],'大肥鱼')
+        self.assertEqual(PRESETS['gemini']['name'],'Gemini酱')
+        from theme_catalog import CHARACTER_THEMES
+        self.assertEqual(CHARACTER_THEMES['Gemini酱'],'gemini')
+        self.assertEqual(CHARACTER_THEMES['北美大豆包'],'gemini')
         for key in PRESETS:
             p=values(key)
             self.assertGreaterEqual(contrast(p['ink'],p['surface']),4.5,key)

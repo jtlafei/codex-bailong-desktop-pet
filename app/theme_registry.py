@@ -150,6 +150,7 @@ STATUS_COLORS={
  'cyber':(('#ffe629','#00a2c7','#f76b15'),('#ffe629','#4ccce6','#ff801f')),
  'starfield':(('#3e63dd','#ab6400','#d64f00'),('#8da4ef','#ffc53d','#ff801f')),
  'division':(('#f76b15','#80838d','#e5484d'),('#ff801f','#d9d9e0','#ff6369')),
+ 'gemini':(('#5d63d4','#b54496','#9e6714'),('#a8b2ff','#ff85d6','#ffd166')),
 }
 @lru_cache(maxsize=2)
 def status_rgb(island=False):

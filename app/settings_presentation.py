@@ -1,7 +1,7 @@
 """Compact settings presentation; persistence stays with SettingsDialog."""
 from PySide6.QtCore import Qt,QRectF,QSize,QPointF
 from PySide6.QtGui import QPainter,QColor,QFontMetrics,QPen,QPainterPath
-from PySide6.QtWidgets import QWidget,QHBoxLayout,QLabel,QToolButton,QPushButton,QStyleOptionToolButton,QStyle
+from PySide6.QtWidgets import QWidget,QHBoxLayout,QGridLayout,QLabel,QToolButton,QPushButton,QStyleOptionToolButton,QStyle
 from settings_controls import SwitchRow
 from theme_controls import ThemeChoices,ThemeDot,ORDER
 from theme_registry import palette,values
@@ -38,7 +38,7 @@ class SettingsSwitchRow(SwitchRow):
 
 
 class CompactThemeDot(ThemeDot):
-    def __init__(self,key,parent):super().__init__(key,parent);self.setFixedSize(25,30)
+    def __init__(self,key,parent):super().__init__(key,parent);self.setFixedSize(25,27)
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.translate(-1,0)
@@ -56,10 +56,16 @@ class CompactThemeDot(ThemeDot):
 class SettingsThemeChoices(ThemeChoices):
     def __init__(self,parent=None):
         QWidget.__init__(self,parent);self.index=0;self.custom_colors=None;self.buttons=[]
-        self.setFixedHeight(30);row=QHBoxLayout(self);row.setContentsMargins(0,0,0,0);row.setSpacing(1)
+        columns=6;visible=[key for key in ORDER if key!='custom']
+        rows=max(1,(len(visible)+columns-1)//columns)
+        self.setFixedHeight(rows*27+(rows-1)*2)
+        grid=QGridLayout(self);grid.setContentsMargins(0,0,0,0);grid.setHorizontalSpacing(4);grid.setVerticalSpacing(2)
+        shown=0
         for i,key in enumerate(ORDER):
-            button=CompactThemeDot(key,self);button.clicked.connect(lambda checked=False,i=i:self.setCurrentIndex(i));row.addWidget(button);self.buttons.append(button)
-        row.addStretch();self.buttons[0].setChecked(True);self.buttons[-1].hide()
+            button=CompactThemeDot(key,self);button.clicked.connect(lambda checked=False,i=i:self.setCurrentIndex(i));self.buttons.append(button)
+            if key=='custom':button.hide()
+            else:grid.addWidget(button,shown//columns,shown%columns);shown+=1
+        grid.setColumnStretch(columns,1);self.buttons[0].setChecked(True)
 
 
 class SettingsStatusLabel(QLabel):

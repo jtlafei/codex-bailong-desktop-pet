@@ -263,7 +263,18 @@ PRESETS={'mist': {'id': 'mist',
                              track='#cfddf2',border='#c7d5ec',secondary='#3d7982',
                              chart='#526fa8',chartSecondary='#3f7987',tertiary='#75669e',
                              pill='#283653',onPill='#eff5ff',pillMuted='#c6d5f1',
-                             pillTrack='#435779',pillAccent='#a5c2fa',ringWarn='#f3c387')}}
+                             pillTrack='#435779',pillAccent='#a5c2fa',ringWarn='#f3c387')},
+ 'gemini': {'id': 'gemini',
+            'name': 'Gemini酱',
+            'caption': '星云白 / 双子星紫蓝 / 异瞳金',
+            'mode': 'light',
+            'colors': dict(surface='#f8f7fe',panel='#eeecfa',ink='#262146',muted='#585376',
+                           accent='#5d63d4',accentText='#494eb8',selected='#e0dcf9',
+                           track='#d5d0f2',border='#ccc6eb',secondary='#9e6714',
+                           chart='#5d63d4',chartSecondary='#9e6714',tertiary='#b54496',
+                           pill='#252044',onPill='#f5f3ff',pillMuted='#cec8f6',
+                           pillTrack='#41396e',pillAccent='#aeb7ff',ringWarn='#ffd166')}}
 
 CHARACTER_THEMES={'白龙娘':'bailong','白毛小龙娘':'bailong',
-                  '橙毛大小姐':'orange_lady','大肥鱼':'big_fish'}
+                  '橙毛大小姐':'orange_lady','大肥鱼':'big_fish',
+                  'Gemini酱':'gemini','Gemini':'gemini','北美大豆包':'gemini'}

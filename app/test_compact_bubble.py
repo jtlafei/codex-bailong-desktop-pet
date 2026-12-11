@@ -216,5 +216,37 @@ class BubbleTests(unittest.TestCase):
                 self.assertGreaterEqual(point.x(),0);self.assertGreaterEqual(point.y(),0)
                 self.assertLessEqual(point.x()+button.width(),self.bubble.width());self.assertLessEqual(point.y()+button.height(),self.bubble.height())
             self.assertEqual(self.bubble.height(),204)
+    def test_attached_panel_anchors_to_visible_character_contour(self):
+        from PySide6.QtCore import QRect,QRectF,QPointF,QSize
+        from types import SimpleNamespace
+        # Simulate a padded canvas like Big Fish (360px square widget with 100px transparent padding around body).
+        class EdgeStub:
+            def standing_bounds(self,canvas):return QRectF(120,115,120,150)
+            def standing_offset(self,canvas):return QPointF(0,0)
+        class OwnerStub:
+            def __init__(self,x,y):
+                self._x,self._y=x,y;self.edge_dock=EdgeStub()
+                self.settings={'panel_detached':False,'character_visible':True}
+            def x(self):return self._x
+            def y(self):return self._y
+            def width(self):return 360
+            def height(self):return 360
+            def pos(self):return QPoint(self._x,self._y)
+            def rect(self):return QRect(0,0,360,360)
+            def frameGeometry(self):return QRect(self._x,self._y,360,360)
+        # Near top edge: status card falls below the visible feet with an 8px gap, not below the padded 360px box.
+        top_owner=OwnerStub(200,0)
+        self.bubble.panel_page='status';self.bubble.bubble_mode='normal';self.bubble._editor_positioned=False
+        below=self.bubble.attached_geometry(top_owner,QSize(268,204))
+        self.assertEqual(below.top(),115+150+8)
+        # Mid screen: status card sits 8px above visible head, not above the padded canvas top.
+        mid_owner=OwnerStub(200,260)
+        above=self.bubble.attached_geometry(mid_owner,QSize(268,204))
+        self.assertEqual(above.bottom()+1,260+115-8)
+        # Settings panel anchors 8px beside the visible contour and aligns with visible head top.
+        self.bubble.panel_page='settings';self.bubble._editor_positioned=False
+        side=self.bubble.attached_geometry(mid_owner,QSize(334,420))
+        self.assertEqual(side.left(),200+120+120+8)
+        self.assertEqual(side.top(),260+115)
 
 if __name__=='__main__':unittest.main()

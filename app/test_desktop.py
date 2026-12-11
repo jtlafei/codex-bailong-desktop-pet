@@ -253,6 +253,17 @@ class DesktopUiTests(unittest.TestCase):
             open_codex.assert_called_once()
         button('bubble_pin').click();self.assertFalse(self.pet.settings['on_top']);self.assertFalse(self.pet.bubble.pinned)
         self.pet.apply_settings({'no_move':True});settle();self.assertFalse(button('bubble_move').isEnabled())
+    def test_removed_builtin_is_hidden_when_custom_character_is_active(self):
+        custom=self.pet.character_dir/'custom_cat';custom.mkdir(parents=True,exist_ok=True)
+        (custom/'素材清单.json').write_text(json.dumps(dict(character='测试猫猫',idle=dict(id='idle',file='a.webp',durationMs=1000))),encoding='utf-8')
+        old_current=self.pet.material_store.current;old_char=self.pet.settings.get('character','builtin')
+        try:
+            self.pet.material_store.current=None;self.pet.settings['character']='custom_cat'
+            self.assertEqual(self.pet.character_choices(),[('custom_cat','测试猫猫')])
+            self.pet.material_store.current='light'
+            self.assertEqual([k for k,_ in self.pet.character_choices()],['builtin','custom_cat'])
+        finally:
+            self.pet.material_store.current=old_current;self.pet.settings['character']=old_char
 
 class StreamTests(unittest.TestCase):
     @classmethod

@@ -460,7 +460,7 @@ class CompactBubble(Bubble):
         self.setFixedWidth(268);self.layout.setContentsMargins(10,6,10,6);self.layout.setSpacing(3)
         self.layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.setFont(font(12));set_theme_style(self,'QLabel{'+FONT_CSS+'font-weight:500;color:#393343;font-size:12px;background:transparent;}')
-        self.windows=[];self.status='已启动，正在连接 Codex…';self._speech_text='';self.heading='白龙 · Codex 桌面伙伴'
+        self.windows=[];self.status='已启动，正在连接…';self._speech_text='';self.heading='AI桌宠 · 状态面板'
         self.quota_caption='额度加载中…';self.reset_snapshot=None;self.reset_feed_error=False;self.reset_error_details=None
         self.show_quota=True;self.enabled=True;self.expanded=False
         self.bubble_mode='auto';self.auto_compact=False;self._minimal_normal_open=False;self._last_compact_surface=None
@@ -499,7 +499,7 @@ class CompactBubble(Bubble):
         self.status_view.heightChanged.connect(self._status_height_changed)
         self.status_view.animation.finished.connect(self._status_height_finished)
         self.size_transition.animation.finished.connect(self._refresh_today)
-        self.setWindowTitle('白龙增强版 · 状态气泡');self.redraw()
+        self.setWindowTitle('AI桌宠 · 状态面板');self.redraw()
     def clear(self):
         # The compact shared widgets must outlive a small-screen scroll wrapper.
         self._status_body_layout=None;self._status_scroll=None
@@ -674,7 +674,10 @@ class CompactBubble(Bubble):
             self.editor_codex_button=codex
             close=action_button('collapse','收起到正常卡片',keyboard=True,hit_size=26);close.clicked.connect(self.collapse_to_normal);row.addWidget(close)
             self.add(header);self.add(self.navigation());self.add(self.editor_stack)
-        self.editor_title.setText('白龙 '+({'chat':'聊天','settings':'设置','help':'使用说明'}.get(self.panel_page,'详情')))
+        self.editor_title.setText('AI桌宠 '+({'chat':'聊天','settings':'设置','help':'使用说明'}.get(self.panel_page,'详情')))
+        brand=self._status_brand()
+        tip='打开 Antigravity' if brand=='Antigravity' else '打开 Codex'
+        self.editor_codex_button.setToolTip(tip);self.editor_codex_button.setAccessibleName(tip)
         self.editor_codex_button.setVisible(self.panel_page=='chat')
         tabs=getattr(self,'_navigation_segments',None)
         if tabs:
@@ -755,6 +758,27 @@ class CompactBubble(Bubble):
         changed=self.token_busy!=bool(busy)
         self.token_busy=bool(busy)
         if changed:self.dataBusyChanged.emit('token',self.token_busy)
+    def _status_brand(self):
+        owner=self.owner_pet()
+        settings=getattr(owner,'settings',None) if owner is not None else None
+        if not isinstance(settings,dict):return 'Codex'
+        source=settings.get('activity_source','codex')
+        if source=='antigravity':return 'Antigravity'
+        if source!='both':return 'Codex'
+        from antigravity_adapter import is_antigravity_session
+        active_items=[v for v in self.roster.items.values() if v.get('state') in ('thinking','working','responding','waiting')]
+        if active_items:
+            sources={'antigravity' if is_antigravity_session(v.get('session','')) else 'codex' for v in active_items}
+            if sources=={'antigravity'}:return 'Antigravity'
+            if sources=={'codex'}:return 'Codex'
+            return 'AI桌宠'
+        quota_src=settings.get('quota_source','auto')
+        if quota_src=='antigravity':return 'Antigravity'
+        if quota_src=='codex':return 'Codex'
+        if self.roster.items:
+            latest=max(self.roster.items.values(),key=lambda v:v.get('updated',0))
+            return 'Antigravity' if is_antigravity_session(latest.get('session','')) else 'Codex'
+        return 'AI桌宠'
     def _status_heading(self):
         indicator=self.status_indicator
         if indicator.unread:return f'{len(indicator.unread)}条待查看'
@@ -764,15 +788,16 @@ class CompactBubble(Bubble):
             return '待你确认' if reasons=={'approval'} else '待你输入' if reasons=={'input'} else '待你操作'
         if indicator.state=='interrupted' and not indicator.is_busy():return '已中断'
         if indicator.state=='offline' and not indicator.is_busy():return '未连接'
-        return 'Codex'
+        return self._status_brand()
     def _update_header(self):
         """Use the actual header width for both first layout and live updates."""
         title=getattr(self,'_status_title',None);header=getattr(self,'_header',None)
         if title is None or header is None:return
+        brand=self._status_brand()
         heading=self._status_heading()
         active=sum(v['state'] in ('thinking','working','responding','waiting') for v in self.roster.items.values())
         active=max(active,int(self.status_indicator.active))
-        count=f'{active} 个会话正在进行' if heading=='Codex' and active>1 else ''
+        count=f'{active} 个会话正在进行' if heading==brand and active>1 else ''
         # Four 28px actions and their five layout gaps are reserved before
         # measuring the title. This stays identical across first paint/update.
         margins=self.layout.contentsMargins();inner=self.content.width()-margins.left()-margins.right()
@@ -787,8 +812,9 @@ class CompactBubble(Bubble):
         title.setText(text)
         title.setFixedWidth(CodexWordmarkButton.MARK_WIDTH if wordmark else metrics.horizontalAdvance(text)+2)
         cluster.setFixedSize(icon_width+title.width(),28)
-        title.setToolTip('\n'.join(filter(None,(heading,count,'点击打开 Codex'))))
-        title.setAccessibleName('；'.join(filter(None,(heading,count,'点击打开 Codex'))))
+        open_hint='点击打开 Antigravity' if brand=='Antigravity' else ('点击打开 Codex' if brand=='Codex' else '点击打开助手')
+        title.setToolTip('\n'.join(filter(None,(heading,count,open_hint))))
+        title.setAccessibleName('；'.join(filter(None,(heading,count,open_hint))))
         header.layout().activate()
     def _refresh_conversation_rows(self):
         self._short_status_timer.stop()
@@ -1112,7 +1138,8 @@ class CompactBubble(Bubble):
         area=screen.availableGeometry();height=area.height()-24
         settings=getattr(owner,'settings',{}) if owner else {}
         if owner and not settings.get('panel_detached') and settings.get('character_visible',True):
-            room=max(owner.y()-area.top()-8,area.bottom()-owner.y()-owner.height()-7)
+            body=self._attached_body(owner)
+            room=max(body.top()-area.top()-8,area.bottom()-body.bottom()-8)
             height=min(height,max(320,room))
         return height
     def host_visible(self):
@@ -1373,6 +1400,14 @@ class CompactBubble(Bubble):
         if docked and edge and self.is_minimal() and (edge.active or edge.amount>0):
             return edge.card_geometry(size,edge.target_amount if self.size_transition.preparing else None)
         return self.attached_geometry(owner,size)
+    def _attached_body(self,owner):
+        edge=getattr(owner,'edge_dock',None)
+        canvas=QRectF(owner.rect())
+        bounds=edge.standing_bounds(canvas) if edge and hasattr(edge,'standing_bounds') else (edge.frame_bounds(canvas) if edge else QRectF())
+        if not bounds.isEmpty():
+            offset=edge.standing_offset(canvas) if edge else QPointF()
+            return bounds.translated(offset).intersected(canvas).toAlignedRect().translated(owner.pos())
+        return owner.frameGeometry()
     def attached_geometry(self,owner,size):
         if self.panel_page=='settings' and self._editor_positioned and owner.settings.get('panel_detached'):
             screen=self.screen()
@@ -1381,29 +1416,22 @@ class CompactBubble(Bubble):
         report_open=self.report is not None and self.report.requested
         if self.panel_page!='status' and self._editor_positioned:x,y=self.x(),self.y()
         else:
-            x=owner.x()+(owner.width()-size.width())//2;y=owner.y()-size.height()-8
+            body=self._attached_body(owner)
+            x=body.center().x()-size.width()//2;y=body.top()-size.height()-8
             placement=self.placement_height(size.height())
             # Keep the normal card's side while resizing the report stack.
             # The report reservation below already accounts for the target height.
             if report_open and self.expanded:placement=getattr(self,'_normal_placement_height',placement)
-            if owner.y()-placement-8<area.top():y=owner.y()+owner.height()+8
+            if body.top()-placement-8<area.top():y=body.bottom()+1+8
             if self.panel_page=='status' and self.is_minimal():
-                edge=getattr(owner,'edge_dock',None)
-                canvas=QRectF(owner.rect())
-                bounds=edge.standing_bounds(canvas) if edge and hasattr(edge,'standing_bounds') else (edge.frame_bounds(canvas) if edge else QRectF())
-                if not bounds.isEmpty():
-                    offset=edge.standing_offset(canvas) if edge else QPointF()
-                    body=bounds.translated(offset).intersected(canvas).toAlignedRect().translated(owner.pos())
-                else:
-                    body=owner.frameGeometry()
                 gap=6
                 right=body.right()+1+gap;left=body.left()-gap-size.width()
                 x=right if right+size.width()<=area.right()+1 else left
                 y=body.bottom()+1-size.height()
             elif self.panel_page=='settings':
-                right=owner.x()+owner.width()+8;left=owner.x()-size.width()-8
-                if right+size.width()<=area.right()+1:x,y=right,owner.y()
-                elif left>=area.left():x,y=left,owner.y()
+                right=body.right()+1+8;left=body.left()-size.width()-8
+                if right+size.width()<=area.right()+1:x,y=right,body.top()
+                elif left>=area.left():x,y=left,body.top()
         reserve=self.report.reserved_height(size)+self.report.GAP if report_open else 0
         reserve=min(reserve,max(0,area.height()-size.height()))
         x=max(area.left(),min(x,area.right()-size.width()+1));y=max(area.top()+reserve,min(y,area.bottom()-size.height()+1))
