@@ -29,11 +29,11 @@ class EntryIconTests(unittest.TestCase):
   with tempfile.TemporaryDirectory(prefix='bailong-alias-') as folder:
    base=Path(folder)/'BailongEnhanced';old=base/'versions/old/BailongEnhanced.exe';new=base/'versions/new/BailongEnhanced.exe'
    desktop=Path(folder)/'Desktop';menu=Path(folder)/'Programs';desktop.mkdir();menu.mkdir()
-   alias=desktop/'白龙桌宠.lnk';other=desktop/'OtherPet.lnk';write_shortcut(alias,old);write_shortcut(other,Path(sys.executable));before=other.read_bytes()
+   alias=desktop/'白龙桌宠.lnk';legacy=desktop/'白龙桌宠增强版.lnk';other=desktop/'OtherPet.lnk';write_shortcut(alias,old);write_shortcut(legacy,old);write_shortcut(other,Path(sys.executable));before=other.read_bytes()
    install_entries(new,desktop,menu)
-   self.assertEqual(Path(read_shortcut(desktop/'白龙桌宠增强版.lnk')['target']),new)
-   self.assertEqual(Path(read_shortcut(menu/'白龙桌宠增强版.lnk')['target']),new)
-   self.assertFalse(alias.exists());self.assertEqual(other.read_bytes(),before)
+   self.assertEqual(Path(read_shortcut(desktop/'AI桌宠.lnk')['target']),new)
+   self.assertEqual(Path(read_shortcut(menu/'AI桌宠.lnk')['target']),new)
+   self.assertFalse(alias.exists());self.assertFalse(legacy.exists());self.assertEqual(other.read_bytes(),before)
  def test_save_error_is_propagated(self):
   with tempfile.TemporaryDirectory() as folder:
    blocker=Path(folder)/'file';blocker.write_text('blocked')

@@ -169,10 +169,12 @@ def partition(samples):
 
 
 def token_span(db,start,end,models=False):
+    columns={r[1] for r in db.execute('PRAGMA table_info(usage)')}
+    filter_sql=" AND (session IS NULL OR session NOT LIKE 'antigravity:%')" if 'session' in columns else ''
     if models:
-        return list(db.execute('''SELECT model,SUM(tokens),SUM(input_tokens),SUM(output_tokens),MIN(known)
-            FROM usage WHERE stamp>? AND stamp<=? GROUP BY model ORDER BY SUM(tokens) DESC''',(start,end)))
-    return db.execute('SELECT COALESCE(SUM(tokens),0),COUNT(*) FROM usage WHERE stamp>? AND stamp<=?',(start,end)).fetchone()
+        return list(db.execute(f'''SELECT model,SUM(tokens),SUM(input_tokens),SUM(output_tokens),MIN(known)
+            FROM usage WHERE stamp>? AND stamp<=?{filter_sql} GROUP BY model ORDER BY SUM(tokens) DESC''',(start,end)))
+    return db.execute(f'SELECT COALESCE(SUM(tokens),0),COUNT(*) FROM usage WHERE stamp>? AND stamp<=?{filter_sql}',(start,end)).fetchone()
 
 
 REFERENCE_BADGE_MIN=5

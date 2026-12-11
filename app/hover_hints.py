@@ -239,24 +239,49 @@ class CodexTaskHint(HintBubble):
         from conversation_roster import ACTIVE
         from enhanced_core import clean_text
         from session_read_state import session_id
+        from antigravity_adapter import is_antigravity_session
         pet=self.pet;bubble=pet.bubble;indicator=bubble.status_indicator
         if not pet.settings['task_hint_visible']:
             self.completion=None;self.message=None;self.expiry.stop();self.follow();return
         if completed is not None:
             key=(session_id(completed.get('session','')),str(completed.get('turn') or ''))
             entry=bubble.roster.items.get(key[0],{})
-            title=clean_text(entry.get('title') or completed.get('title'),50) or 'Codex 任务'
-            self.completion=(key,title);self.expiry.start(5000)
+            source_name='Antigravity' if (completed.get('source')=='antigravity' or is_antigravity_session(key[0])) else 'Codex'
+            title=clean_text(entry.get('title') or completed.get('title'),50) or f'{source_name} 任务'
+            self.completion=(key,title,source_name);self.expiry.start(5000)
         if self.completion and self.completion[0] not in indicator.unread:
             self.completion=None;self.expiry.stop()
         if self.completion:
-            self.message=('Codex 任务已完成',self.completion[1])
+            source_name=self.completion[2] if len(self.completion)>2 else ('Antigravity' if is_antigravity_session(self.completion[0][0]) else 'Codex')
+            live_entry=bubble.roster.items.get(self.completion[0][0],{})
+            title=clean_text(live_entry.get('title'),50) or self.completion[1]
+            self.message=(f'{source_name} 任务已完成',title)
         elif indicator.is_busy():
-            rows=(row for row in bubble.roster.items.values() if row['state'] in ACTIVE)
-            entry=max(rows,key=lambda row:row['updated'],default={})
-            title=clean_text(entry.get('title'),50)
-            detail=clean_text(entry.get('text'),60) or '正在处理任务'
-            self.message=('Codex 正在工作','\n'.join(filter(None,(title,detail if pet.commentary else ''))))
+            rows=[row for row in bubble.roster.items.values() if row['state'] in ACTIVE]
+            if not rows:
+                self.message=None
+            else:
+                codex_rows=[row for row in rows if not is_antigravity_session(row.get('session',''))]
+                agy_rows=[row for row in rows if is_antigravity_session(row.get('session',''))]
+                if codex_rows and agy_rows:
+                    c_entry=max(codex_rows,key=lambda row:row['updated'])
+                    a_entry=max(agy_rows,key=lambda row:row['updated'])
+                    waiting_any=any(row.get('state')=='waiting' for row in (c_entry,a_entry))
+                    heading='Codex 和 Antigravity 等待操作' if waiting_any else 'Codex 和 Antigravity 正在工作'
+                    def line_for(label,row):
+                        t=clean_text(row.get('title'),28)
+                        d=clean_text(row.get('text'),24) if pet.commentary else ''
+                        parts=' '.join(filter(None,(t,d))) or '正在处理任务'
+                        return f'{label}：{parts}'
+                    ordered=((('Antigravity',a_entry),('Codex',c_entry)) if a_entry['updated']>=c_entry['updated'] else (('Codex',c_entry),('Antigravity',a_entry)))
+                    self.message=(heading,'\n'.join(line_for(lbl,r) for lbl,r in ordered))
+                else:
+                    entry=max(rows,key=lambda row:row['updated'])
+                    source_name='Antigravity' if is_antigravity_session(entry.get('session','')) else ('Antigravity' if pet.settings.get('activity_source')=='antigravity' else 'Codex')
+                    title=clean_text(entry.get('title'),50)
+                    detail=clean_text(entry.get('text'),60) or '正在处理任务'
+                    heading=f'{source_name} 等待操作' if entry.get('state')=='waiting' else f'{source_name} 正在工作'
+                    self.message=(heading,'\n'.join(filter(None,(title,detail if pet.commentary else ''))))
         else:self.message=None
         self.follow()
 

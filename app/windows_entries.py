@@ -50,7 +50,7 @@ def _plain(path):
         if parent.is_symlink() or parent.is_junction():raise OSError('快捷方式路径不能是链接或目录联接')
     return path
 
-def write_shortcut(path,exe,arguments='',description='白龙桌宠增强版',*,stage_dir=None):
+def write_shortcut(path,exe,arguments='',description='AI桌宠',*,stage_dir=None):
     path=_plain(path);exe=Path(exe).absolute();path.parent.mkdir(parents=True,exist_ok=True)
     stage_dir=_plain(stage_dir) if stage_dir is not None else path.parent
     temp=stage_dir/(path.name+'.'+uuid.uuid4().hex+'.tmp')
@@ -158,10 +158,10 @@ def shell_folder(csidl):
 def install_entries(exe,desktop=None,programs=None,previous_root=None):
     exe=Path(exe).absolute();desktop=Path(desktop) if desktop is not None else shell_folder(16)
     programs=Path(programs) if programs is not None else shell_folder(2)
-    write_shortcut(desktop/'白龙桌宠增强版.lnk',exe);write_shortcut(programs/'白龙桌宠增强版.lnk',exe)
-    alias=desktop/'白龙桌宠.lnk'
-    if not alias.is_file():return
-    try:target=Path(read_shortcut(alias)['target']).absolute()
-    except OSError:return
+    write_shortcut(desktop/'AI桌宠.lnk',exe);write_shortcut(programs/'AI桌宠.lnk',exe)
     roots=[exe.parent.parent.parent]+([Path(previous_root)] if previous_root else [])
-    if target.name.lower()=='bailongenhanced.exe' and any(target.parent.parent==root/'versions' for root in roots):alias.unlink()
+    for alias in (desktop/'白龙桌宠增强版.lnk',desktop/'白龙桌宠.lnk',programs/'白龙桌宠增强版.lnk'):
+        if not alias.is_file():continue
+        try:target=Path(read_shortcut(alias)['target']).absolute()
+        except OSError:continue
+        if target.name.lower()=='bailongenhanced.exe' and any(target.parent.parent==root/'versions' for root in roots):alias.unlink()

@@ -50,8 +50,10 @@ def register(exe,maintenance,startup):
     startup_entry(startup_dir/'白龙桌宠增强版.lnk',startup_dir/'BailongEnhanced.vbs',[str(exe)],startup,previous_root)
     from codex_startup import register as register_codex_startup
     register_codex_startup(exe,previous_root=previous_root)
+    from antigravity_startup import register as register_agy_startup
+    register_agy_startup(exe,previous_root=previous_root)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Uninstall\BailongEnhanced') as key:
-        for name,value in dict(DisplayName='白龙桌宠增强版',DisplayVersion=exe.parent.name.split('-')[0],Publisher='本地白龙桌宠项目',InstallLocation=str(exe.parent.parent.parent),DataLocation=str(DATA),UninstallString='"'+str(maintenance)+'" --manage').items():winreg.SetValueEx(key,name,0,winreg.REG_SZ,value)
+        for name,value in dict(DisplayName='AI桌宠',DisplayVersion=exe.parent.name.split('-')[0],Publisher='本地白龙桌宠项目',InstallLocation=str(exe.parent.parent.parent),DataLocation=str(DATA),UninstallString='"'+str(maintenance)+'" --manage').items():winreg.SetValueEx(key,name,0,winreg.REG_SZ,value)
         winreg.SetValueEx(key,'NoModify',0,winreg.REG_DWORD,1)
 
 def install(payload,root=ROOT,startup=False,copy_installer=True,before_commit=None,old_running=None,populate=None,data_backup=None,data_root=None,system=None):
@@ -128,8 +130,10 @@ def stop_existing(root=ROOT):
     """Close only running binaries inside this user's registered versions."""
     import psutil
     from codex_startup import stop_watchers
+    from antigravity_startup import stop_watchers as stop_agy_watchers
     root=Path(root).resolve();manifest=read_manifest(root);known=set()
     stop_watchers(root)
+    stop_agy_watchers(root)
     for name in manifest.get('versions',[]):
         try:known.add((checked_version(root,name)/'BailongEnhanced.exe').resolve())
         except (OSError,ValueError):continue
@@ -333,7 +337,9 @@ class Installer(QWidget):
             recover(ROOT,True)
             m=read_manifest()
             from codex_startup import configure,stop_watchers
+            from antigravity_startup import configure as agy_configure,stop_watchers as stop_agy_watchers
             configure(False);stop_watchers(ROOT)
+            agy_configure(False);stop_agy_watchers(ROOT)
             # Close the app through its local control socket, never unrelated Python/Codex processes.
             from deployment_state import owned_destination
             active=owned_destination(ROOT,m['current']) if m['current'] else None
@@ -350,10 +356,10 @@ class Installer(QWidget):
                     if m.get('current')==version:m['current']=''
                     write_manifest(m)
             startup=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Startup'
-            for name in ('BailongEnhanced.vbs','白龙桌宠增强版.lnk'):
+            for name in ('BailongEnhanced.vbs','白龙桌宠增强版.lnk','BailongCodexSync.vbs','BailongCodexSync.lnk','BailongAntigravitySync.vbs','BailongAntigravitySync.lnk'):
                 path=startup/name
                 if path.exists():path.unlink()
-            script="$s=New-Object -ComObject WScript.Shell\n$paths=@((Join-Path ([Environment]::GetFolderPath('Desktop')) '白龙桌宠增强版.lnk'),(Join-Path ([Environment]::GetFolderPath('Desktop')) '白龙桌宠.lnk'),(Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\\白龙桌宠增强版.lnk'))\nforeach($p in $paths){if(Test-Path -LiteralPath $p){$l=$s.CreateShortcut($p);if($l.TargetPath.StartsWith("+ps_string(ROOT)+",[StringComparison]::OrdinalIgnoreCase)){Remove-Item -LiteralPath $p}}}"
+            script="$s=New-Object -ComObject WScript.Shell\n$paths=@((Join-Path ([Environment]::GetFolderPath('Desktop')) 'AI桌宠.lnk'),(Join-Path ([Environment]::GetFolderPath('Desktop')) '白龙桌宠增强版.lnk'),(Join-Path ([Environment]::GetFolderPath('Desktop')) '白龙桌宠.lnk'),(Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\\AI桌宠.lnk'),(Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\\白龙桌宠增强版.lnk'))\nforeach($p in $paths){if(Test-Path -LiteralPath $p){$l=$s.CreateShortcut($p);if($l.TargetPath.StartsWith("+ps_string(ROOT)+",[StringComparison]::OrdinalIgnoreCase)){Remove-Item -LiteralPath $p}}}"
             subprocess.run(['powershell.exe','-NoProfile','-Command',script],creationflags=0x08000000,capture_output=True)
             import winreg
             try:winreg.DeleteKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Uninstall\BailongEnhanced')

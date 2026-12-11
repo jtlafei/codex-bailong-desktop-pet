@@ -49,7 +49,49 @@ def project_path(value):
         return str(PureWindowsPath(value)).replace('\\','/').casefold()
     return value.rstrip('/') or '/'
 
+def _parse_antigravity_line(line,state,path):
+    if not any(k in line for k in (b'USER_INPUT',b'PLANNER_RESPONSE')):return None
+    from antigravity_adapter import (
+        PROJECT_FALLBACK,
+        antigravity_session_id,
+        conversation_id_from_log,
+        extract_user_title,
+        parse_stamp,
+        parse_usage,
+        usage_fingerprint as agy_usage_fingerprint,
+    )
+    try:
+        obj=json.loads(line)
+        if not isinstance(obj,dict):return None
+        sid=state.get('session') or antigravity_session_id(conversation_id_from_log(path))
+        state['session']=sid
+        if not state.get('project'):
+            state['project']=PROJECT_FALLBACK
+        kind=obj.get('type')
+        if kind=='USER_INPUT' and obj.get('source')=='USER_EXPLICIT':
+            step_index=obj.get('step_index')
+            state['turn']=(f'step-{step_index}' if step_index is not None else str(obj.get('created_at','')))[:128]
+            if not state.get('title'):
+                title=extract_user_title(obj.get('content'))
+                if title:state['title']=title
+            return None
+        if kind!='PLANNER_RESPONSE':return None
+        parsed=parse_usage(obj);stamp=parse_stamp(obj)
+        if parsed is None or stamp is None:return None
+        delta,a,c,b,model=parsed
+        state['last_stamp']=max(stamp,state.get('last_stamp',0))
+        if model:state['model']=model
+        model=model or state.get('model','')
+        identity='agy:'+agy_usage_fingerprint(sid,obj,delta,a,c,b)
+        return (identity,stamp,sid,state['project'],model,delta,a,c,b,1)
+    except (ValueError,TypeError,AttributeError,OverflowError):
+        state['limited']=True
+        return None
+
+
 def parse_line(line,state,path):
+    from antigravity_adapter import is_antigravity_log
+    if is_antigravity_log(path):return _parse_antigravity_line(line,state,path)
     if not any(k in line for k in (b'session_meta',b'turn_context',b'token_count',b'task_started',b'turn_started')):return None
     try:
         obj=json.loads(line);p=obj.get('payload') or {}
@@ -177,9 +219,30 @@ def snapshot(db,now,progress,files=None,home=None,calendar_range=None):
             assignments[sid]=(directory,a)
     present={str(p.resolve()) for p in files} if files is not None else None
     from project_cost_store import file_metadata
-    for path,state,archived in file_metadata(db):
+    from antigravity_adapter import PROJECT_FALLBACK,antigravity_home_from_log,is_antigravity_session,load_workspaces,resolve_antigravity_titles
+    from platform_paths import data_dir
+    agy_workspaces=load_workspaces(data_dir())
+    catalog.setdefault(PROJECT_FALLBACK,dict(name='Antigravity',path=''))
+    agy_by_home={}
+    raw_file_meta=list(file_metadata(db))
+    for path,state,archived in raw_file_meta:
         meta=json.loads(state);sid=meta.get('session')
-        if sid and sid not in assignments and meta.get('project'):assignments[sid]=(project_path(meta['project']),bool(archived))
+        if sid and is_antigravity_session(sid):
+            agy_root=antigravity_home_from_log(path)
+            if agy_root is not None:
+                agy_by_home.setdefault(agy_root,set()).add(sid)
+    agy_titles={}
+    for agy_root,sids in agy_by_home.items():
+        agy_titles.update(resolve_antigravity_titles(sids,home=agy_root))
+    for path,state,archived in raw_file_meta:
+        meta=json.loads(state);sid=meta.get('session')
+        if sid and is_antigravity_session(sid):
+            resolved_title=agy_titles.get(sid) or meta.get('title')
+            if resolved_title:metadata.setdefault(sid,{})['title']=resolved_title
+            ws=project_path(agy_workspaces.get(sid,''))
+            if ws:assignments[sid]=(ws,bool(archived))
+            elif sid not in assignments:assignments[sid]=(project_path(meta.get('project')) or PROJECT_FALLBACK,bool(archived))
+        elif sid and sid not in assignments and meta.get('project'):assignments[sid]=(project_path(meta['project']),bool(archived))
         if sid and (present is None or path in present):statuses.setdefault(sid,[]).append(bool(archived))
         limited=limited or bool(meta.get('limited'))
         unresolved+=meta.get('unresolved_events',0)

@@ -28,6 +28,14 @@ class ConnectionJob(QThread):
         try:self.report.emit(check_connection(cancel=self.cancel))
         except Exception:self.report.emit(dict(summary='连接检查暂不可用，请稍后重试。'))
 
+class AntigravityConnectionJob(QThread):
+    report=Signal(object)
+    def __init__(self,parent=None):super().__init__(parent);self.cancel=threading.Event()
+    def run(self):
+        from antigravity_adapter import check_antigravity_connection
+        try:self.report.emit(check_antigravity_connection(cancel=self.cancel))
+        except Exception:self.report.emit(dict(summary='Antigravity 连接检查暂不可用，请稍后重试。'))
+
 class LibraryJob(QThread):
     result=Signal(object);failed=Signal(str)
     def __init__(self,source,destination=None,parent=None):super().__init__(parent);self.source=source;self.destination=destination
@@ -59,12 +67,12 @@ class PathsJob(QThread):
 
 class SettingsDialog(QDialog):
     def __init__(self,pet,embedded=False,lazy=False):
-        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None
-        self.field_tabs={};self.field_titles={};self.factors={};self._writing_widgets=True;self.draft=None;self.path_job=None;self._saving=False;self._visit_active=False
+        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None;self.agy_connection_job=None
+        self.field_tabs={};self.field_titles={};self.factors={};self._writing_widgets=True;self.draft=None;self.path_job=None;self.agy_path_job=None;self._saving=False;self._visit_active=False
         self._size_preview_timer=QTimer(self);self._size_preview_timer.setSingleShot(True)
         self._size_preview_timer.setInterval(16);self._size_preview_timer.timeout.connect(self.preview_size_draft)
         if embedded:self.setWindowFlags(Qt.WindowType.Widget)
-        self.setWindowTitle('白龙桌宠设置');self.resize(590,680)
+        self.setWindowTitle('AI桌宠设置');self.resize(590,680)
         set_theme_style(self,editor_stylesheet(FONT_CSS)+
             f'QPushButton{{background:{SELECTED};color:{PRIMARY};border:0;border-radius:7px;padding:6px 10px;}}'
             f'QToolButton{{background:{PANEL};border-radius:6px;}}QToolButton:hover{{background:{SELECTED};}}'
@@ -83,12 +91,12 @@ class SettingsDialog(QDialog):
         outer=QVBoxLayout(self);self.tabs=QTabWidget();self.tabs.setMinimumWidth(0)
         outer.setContentsMargins(0,0,0,0) if embedded else outer.setContentsMargins(12,10,12,10)
         outer.setSpacing(9);self.tabs.setDocumentMode(True);self.tabs.tabBar().setExpanding(True)
-        self.category_buttons=[];self.page_titles=['外观与显示','人物与活动','状态与联动','角色与素材','自动台词','更新与维护']
+        self.category_buttons=[];self.page_titles=['外观与显示','人物与活动','Codex 联动','角色与素材','自动台词','更新与维护','Antigravity 联动']
         body=QWidget();body_row=QHBoxLayout(body);body_row.setContentsMargins(0,0,0,0);body_row.setSpacing(11)
         sidebar=QWidget();sidebar.setObjectName('settings_sidebar');sidebar.setFixedWidth(57)
         nav=QVBoxLayout(sidebar);nav.setContentsMargins(0,0,8,0);nav.setSpacing(4)
         set_theme_style(sidebar,'QWidget#settings_sidebar{border:0;border-right:1px solid #e4dfea;background:transparent;}')
-        for index,label in enumerate(('面板','人物','Codex','素材','闲聊','维护')):
+        for index,label in enumerate(('面板','人物','Codex','素材','闲聊','维护','反重力')):
             button=QPushButton(label);button.setObjectName('settings_category_'+str(index));button.setCheckable(True);button.setFixedHeight(33)
             button.setAccessibleName(self.page_titles[index]);button.setCursor(Qt.CursorShape.PointingHandCursor)
             set_theme_style(button,'QPushButton{'+FONT_CSS+f'font-size:11px;min-height:33px;max-height:33px;border:0;border-radius:6px;background:{PANEL};color:{MUTED};padding:0;}}QPushButton:hover{{background:{SELECTED};color:{INK};}}QPushButton:checked,QPushButton:checked:hover{{background:{SELECTED};color:{PRIMARY};}}')
@@ -104,10 +112,10 @@ class SettingsDialog(QDialog):
         from data_page_motion import PageFade
         self._category_motion=PageFade(self.tabs);self._category_index=0;self._category_ticket=0
         self._page_forms={};self._built_pages=set();self._building_index=0;self.refresh_buttons={}
-        for title in ['面板与显示', '人物与动作', 'Codex 联动', '角色与素材', '闲聊与台词', '更新与维护']:self.tab(title)
+        for title in ['面板与显示', '人物与动作', 'Codex 联动', '角色与素材', '闲聊与台词', '更新与维护', 'Antigravity 联动']:self.tab(title)
         self.build_page(0)
         if not lazy:
-            for index in range(1,6):self.build_page(index)
+            for index in range(1,7):self.build_page(index)
         self.tabs.tabBar().hide()
         self.status=SettingsStatusLabel();self.status.setWordWrap(True);set_theme_style(self.status,FONT_CSS+f'font-size:11px;color:{MUTED};');self.status.hide();outer.addWidget(self.status)
         footer=QWidget();footer.setObjectName('settings_footer');set_theme_style(footer,'QWidget#settings_footer{background:transparent;border:0;border-top:1px solid #e4dfea;}')
@@ -144,7 +152,7 @@ class SettingsDialog(QDialog):
         if frame is None and motion and previous!=index and self.isVisible() and motion_enabled():frame=motion.snapshot(self.tabs.widget(previous))
         if motion:motion.clear()
         self.build_page(index)
-        if index==2:self.sync_from_pet(read_startup=True)
+        if index in (2,6):self.sync_from_pet(read_startup=True)
         for i,button in enumerate(self.category_buttons):button.setChecked(i==index)
         self.category_title.setText(self.page_titles[index]);self.tabs.widget(index).verticalScrollBar().setValue(0);self.update_draft_state()
         self._category_index=index
@@ -212,7 +220,7 @@ class SettingsDialog(QDialog):
         motion.currentIndexChanged.connect(lambda:self.edited('ui_animation_mode'))
         layout_group=group('显示内容')
         for index,(key,title) in enumerate((('character_visible','显示人物'),('bubble','显示面板'),
-            ('task_hint_visible','显示 Codex 任务气泡'),('quota_visible','显示额度和重置时间'),('panel_detached','面板与人物分离'))):
+            ('task_hint_visible','显示任务气泡'),('quota_visible','显示额度和重置时间'),('panel_detached','面板与人物分离'))):
             if index:layout_group.addSpacing(1)
             control=SettingsSwitchRow(title);control.setFixedHeight(31);control.setProperty('separated',bool(index));layout_group.addWidget(control)
             self.fields[key]=control;self.field_tabs[key]=0;self.field_titles[key]=title;control.toggled.connect(lambda checked,key=key:self.edited(key))
@@ -365,7 +373,7 @@ class SettingsDialog(QDialog):
         chat=self.tab('闲聊与台词')
         self.section(chat,'自动台词',None)
         self.check(chat,'self_talk','启用自动台词')
-        self.check(chat,'talk_quiet','Codex 工作时不自言自语')
+        self.check(chat,'talk_quiet','AI 工作时不自言自语')
         self.number(chat,'talk_min','最短间隔',5,3600,5,suffix=' 秒');self.number(chat,'talk_max','最长间隔',5,7200,5,suffix=' 秒')
         self.section(chat,'自定义台词',None)
         self.lines=hide_scrollbars(QPlainTextEdit());self.lines.setFixedHeight(100);self.lines.setPlaceholderText('每行一句');self.lines.setAccessibleName('自定义台词');chat.addRow(self.lines)
@@ -394,6 +402,53 @@ class SettingsDialog(QDialog):
         for title,hint,slot in actions:
             button=QPushButton(title);button.setToolTip(hint);button.clicked.connect(slot);maintenance.addRow(button)
 
+    def build_page_6(self):
+        agy=self.tab('Antigravity 联动')
+        self.section(agy,'监听与额度',None)
+        source_ctrl=self.presentation_segments([('仅 Codex','codex'),('双源','both'),('Antigravity','antigravity')])
+        source_ctrl.setAccessibleName('监听来源')
+        self.fields['activity_source']=source_ctrl;self.field_tabs['activity_source']=self._building_index;self.field_titles['activity_source']='监听来源'
+        source_ctrl.currentIndexChanged.connect(lambda:self.edited('activity_source'))
+        agy.addRow('监听来源',source_ctrl)
+        quota_ctrl=self.presentation_segments([('自动','auto'),('Codex','codex'),('Antigravity','antigravity')])
+        quota_ctrl.setAccessibleName('额度来源')
+        self.fields['quota_source']=quota_ctrl;self.field_tabs['quota_source']=self._building_index;self.field_titles['quota_source']='额度来源'
+        quota_ctrl.currentIndexChanged.connect(lambda:self.edited('quota_source'))
+        agy.addRow('额度来源',quota_ctrl)
+        self.section(agy,'启动与退出',None)
+        self.antigravity_startup=SettingsSwitchRow('随 Antigravity 桌面端启动');agy.addRow(self.antigravity_startup)
+        self.field_tabs['antigravity_startup']=self._building_index;self.field_titles['antigravity_startup']='随 Antigravity 启动'
+        self.antigravity_startup.toggled.connect(lambda:self.edited('antigravity_startup'))
+        self.check(agy,'antigravity_exit','Antigravity 关闭后退出桌宠')
+        self.fields['antigravity_exit'].setToolTip('确认 Antigravity 桌面端已退出后，约 6 秒关闭桌宠。')
+        self.section(agy,'实时 Hook',None)
+        hook_row=QWidget();hook_layout=QHBoxLayout(hook_row);hook_layout.setContentsMargins(0,0,0,0);hook_layout.setSpacing(6)
+        self.agy_hook_button=QPushButton();self.agy_hook_button.clicked.connect(self.toggle_antigravity_hook);hook_layout.addWidget(self.agy_hook_button)
+        self.agy_hook_status=QLabel();self.agy_hook_status.setWordWrap(True);set_theme_style(self.agy_hook_status,FONT_CSS+f'font-size:10px;color:{MUTED};');hook_layout.addWidget(self.agy_hook_status,1)
+        agy.addRow(hook_row)
+        self.refresh_antigravity_hook_state()
+        self.section(agy,'连接诊断与路径',None)
+        self.agy_connection_button=QPushButton('检测连接与额度');self.agy_connection_button.setProperty('role','primary')
+        self.agy_connection_button.clicked.connect(self.check_antigravity_connection);agy.addRow(self.agy_connection_button)
+        self.agy_path_toggle=SettingsDisclosureButton('连接路径与检测报告')
+        self.agy_path_toggle.setCheckable(True);self.style_disclosure(self.agy_path_toggle);agy.addRow(self.agy_path_toggle)
+        path_body=QWidget();paths=QFormLayout(path_body);paths.setContentsMargins(0,4,0,4);paths.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        from codex_connection import saved_paths
+        from antigravity_adapter import antigravity_home
+        saved=saved_paths();self.agy_path_fields={}
+        for key,title,hint in [('antigravity_home','数据目录','留空自动识别 ~/.gemini/antigravity'),('antigravity_cli','CLI 程序 (agy)','留空自动识别 agy')]:
+            row=QWidget();layout=QHBoxLayout(row);layout.setContentsMargins(0,0,0,0)
+            field=QLineEdit(saved.get(key,''));field.setPlaceholderText(hint);field.setAccessibleName('Antigravity '+title);self.agy_path_fields[key]=field;layout.addWidget(field,1)
+            browse=QPushButton('选择…');browse.clicked.connect(lambda checked=False,k=key:self.choose_agy_path(k));layout.addWidget(browse);paths.addRow(title,row)
+        self.agy_active_path=QLabel('当前生效目录：'+str(antigravity_home()));self.agy_active_path.setWordWrap(True);set_theme_style(self.agy_active_path,f'font-size:11px;color:{MUTED};');paths.addRow(self.agy_active_path)
+        row=QWidget();layout=QHBoxLayout(row);layout.setContentsMargins(0,0,0,0)
+        self.save_agy_paths_button=QPushButton('验证并保存路径');self.save_agy_paths_button.clicked.connect(self.validate_agy_paths);layout.addWidget(self.save_agy_paths_button)
+        reset=QPushButton('改为自动识别');reset.clicked.connect(self.clear_agy_paths);layout.addWidget(reset);paths.addRow(row)
+        self.agy_path_status=QLabel();self.agy_path_status.setWordWrap(True);paths.addRow(self.agy_path_status)
+        self.agy_connection_text=hide_scrollbars(QPlainTextEdit());self.agy_connection_text.setReadOnly(True);self.agy_connection_text.setMaximumHeight(140);self.agy_connection_text.setAccessibleName('Antigravity 连接检测报告')
+        self.agy_connection_text.setPlainText('点击“检测连接与额度”生成只读报告；不会发送对话或消耗 Token。');paths.addRow(self.agy_connection_text)
+        self.agy_paths_card=AnimatedDisclosure(path_body);agy.addRow(self.agy_paths_card);self.agy_path_toggle.toggled.connect(self.agy_paths_card.set_expanded)
+
     def section_title(self,title):
         label=QLabel(title)
         set_theme_style(label,FONT_CSS+f'font-size:12px;font-weight:600;color:{INK};background:transparent;')
@@ -420,10 +475,52 @@ class SettingsDialog(QDialog):
         for button in control.buttons.values():
             set_theme_style(button,'QToolButton{'+FONT_CSS+f'font-size:11px;color:{MUTED};background:transparent;border:0;padding:0 2px;}}QToolButton:checked{{color:{PRIMARY};}}QToolButton:focus{{border:0;outline:0;color:{PRIMARY};}}')
         return control
+    def refresh_antigravity_hook_state(self):
+        if not hasattr(self,'agy_hook_button'):return
+        from antigravity_adapter import hook_installed
+        installed=hook_installed()
+        self.agy_hook_button.setText('移除 Hook' if installed else '启用实时 Hook')
+        self.agy_hook_status.setText('已启用（工具启动即时推送）' if installed else '未启用（当前按日志监听）')
+
+    def toggle_antigravity_hook(self):
+        from antigravity_adapter import hook_installed,install_hook,uninstall_hook
+        from desktop import STATE_DIR
+        try:
+            if hook_installed():
+                uninstall_hook()
+                self.status.setText('已移除 Antigravity 实时 Hook，保留其他已有 Hook 配置。')
+            else:
+                install_hook(STATE_DIR)
+                self.status.setText('已启用 Antigravity 实时 Hook，新会话将即时推送工具状态。')
+        except OSError as error:
+            self.status.setText(str(error))
+        self.refresh_antigravity_hook_state()
+
     def choose_path(self,key):
         if key=='home':value=QFileDialog.getExistingDirectory(self,'选择 Codex 数据目录',self.path_fields[key].text())
         else:value,_=QFileDialog.getOpenFileName(self,'选择 Codex CLI（不是桌面主程序）',self.path_fields[key].text(),'程序 (*.exe);;所有文件 (*)')
         if value:self.path_fields[key].setText(value)
+    def choose_agy_path(self,key):
+        if key=='antigravity_home':value=QFileDialog.getExistingDirectory(self,'选择 Antigravity 数据目录',self.agy_path_fields[key].text())
+        else:value,_=QFileDialog.getOpenFileName(self,'选择 Antigravity CLI (agy)',self.agy_path_fields[key].text(),'程序 (*.exe *.cmd);;所有文件 (*)')
+        if value:self.agy_path_fields[key].setText(value)
+    def clear_agy_paths(self):
+        for field in self.agy_path_fields.values():field.clear()
+    def validate_agy_paths(self):
+        if self.agy_path_job and self.agy_path_job.isRunning():return
+        from codex_connection import saved_paths
+        values=dict(saved_paths())
+        for key,field in self.agy_path_fields.items():values[key]=field.text().strip().strip('"')
+        self.save_agy_paths_button.setEnabled(False);self.agy_path_status.setText('正在验证 Antigravity 路径…')
+        self.agy_path_job=PathsJob(values,self);self.agy_path_job.result.connect(self.agy_paths_done);self.agy_path_job.failed.connect(self.agy_path_status.setText)
+        self.agy_path_job.finished.connect(lambda:self.save_agy_paths_button.setEnabled(True));self.agy_path_job.start()
+    def agy_paths_done(self,values):
+        from desktop import STATE_DIR
+        from codex_connection import save_paths
+        try:save_paths(values,STATE_DIR/'connection-paths.json')
+        except OSError:self.agy_path_status.setText('路径保存失败，输入仍保留。');return
+        for key,field in self.agy_path_fields.items():field.setText(values.get(key,''))
+        self.agy_path_status.setText('已验证并保存，重启桌宠后生效。')
     def path_source_changed(self,*args):
         wsl=self.path_source.currentData()=='wsl'
         if 'codex_exit' in self.fields:self.fields['codex_exit'].setEnabled(not wsl)
@@ -431,7 +528,11 @@ class SettingsDialog(QDialog):
         self.wsl_body.setVisible(wsl)
         if self.paths_card.expanded:self.paths_card.refresh_content()
     def path_values(self):
+        from codex_connection import saved_paths
+        saved=saved_paths()
         values={key:field.text().strip().strip('"') for key,field in {**self.path_fields,**self.wsl_fields}.items()}
+        for extra in ('antigravity_home','antigravity_cli'):
+            if extra in saved:values[extra]=saved[extra]
         return dict(values,source=self.path_source.currentData(),wsl_distro=self.wsl_distro.currentData() or '',wsl_path=self._wsl_path)
     def clear_paths(self):
         fields=self.wsl_fields if self.path_source.currentData()=='wsl' else self.path_fields
@@ -480,7 +581,7 @@ class SettingsDialog(QDialog):
         area.viewport().setAutoFillBackground(False);widget.setAutoFillBackground(False)
         bar=area.verticalScrollBar();bar.setSingleStep(32)
         bar.rangeChanged.connect(lambda low,high,b=bar:b.setEnabled(high>low))
-        index=self.tabs.addTab(area,{'面板与显示':'面板','人物与动作':'人物','Codex 联动':'Codex','角色与素材':'素材','闲聊与台词':'台词','更新与维护':'维护'}.get(title,title))
+        index=self.tabs.addTab(area,{'面板与显示':'面板','人物与动作':'人物','Codex 联动':'Codex','角色与素材':'素材','闲聊与台词':'台词','更新与维护':'维护','Antigravity 联动':'反重力'}.get(title,title))
         self.tabs.setTabToolTip(index,title)
         self._page_forms[title]=form
         return form
@@ -518,6 +619,7 @@ class SettingsDialog(QDialog):
             if current!=settings.get('talk_lines',DEFAULTS['talk_lines']):self.lines.setPlainText(lines)
         if hasattr(self,'startup'):self.startup.setChecked(bool(settings.get('startup',False)))
         if hasattr(self,'codex_startup'):self.codex_startup.setChecked(bool(settings.get('codex_startup',False)))
+        if hasattr(self,'antigravity_startup'):self.antigravity_startup.setChecked(bool(settings.get('antigravity_startup',False)))
         self.theme_custom.setVisible(settings.get('theme','bailong')=='custom')
         self.fields['theme'].setCustomColors(settings)
         if hasattr(self,'roaming_editor'):self.roaming_editor.refresh()
@@ -527,13 +629,14 @@ class SettingsDialog(QDialog):
         values['talk_lines']=copy.deepcopy(self.pet.settings.get('talk_lines',DEFAULTS['talk_lines']))
         if read_startup:
             from codex_startup import enabled
-            try:values['startup']=autostart_enabled();values['codex_startup']=enabled()
+            from antigravity_startup import enabled as agy_enabled
+            try:values['startup']=autostart_enabled();values['codex_startup']=enabled();values['antigravity_startup']=agy_enabled()
             except OSError:self.status.setText('开机启动状态读取失败；其他设置仍可修改。')
         return values
     def reload(self,*,read_startup=True):
         if hasattr(self.pet,'preview_theme'):self.pet.preview_theme(None)
         self.status.clear();values=self.values_from_pet(read_startup)
-        for key in ('startup','codex_startup'):
+        for key in ('startup','codex_startup','antigravity_startup'):
             values.setdefault(key,self.draft.baseline.get(key,False) if self.draft else False)
         self.draft=SettingsDraft(values);self.fill(self.draft.values);self.refresh_library();self.update_draft_state()
         self.request_size_preview()
@@ -584,6 +687,7 @@ class SettingsDialog(QDialog):
         if self._writing_widgets or self.draft is None:return
         if key=='startup':value=self.startup.isChecked()
         elif key=='codex_startup':value=self.codex_startup.isChecked()
+        elif key=='antigravity_startup':value=self.antigravity_startup.isChecked()
         elif key=='talk_lines':value=[line.strip() for line in self.lines.toPlainText().splitlines() if line.strip()]
         elif key=='wander_zone':value=self.fields[key].value()
         else:
@@ -639,7 +743,7 @@ class SettingsDialog(QDialog):
         self.fill(self.draft.values);self.update_draft_state();self.preview_theme_draft();self.request_size_preview()
         self.status.setText('已载入本页默认值，保存后保留。')
     def apply(self):
-        values=self.draft.changes();startup=values.pop('startup',None);codex_startup=values.pop('codex_startup',None);messages=[]
+        values=self.draft.changes();startup=values.pop('startup',None);codex_startup=values.pop('codex_startup',None);agy_startup=values.pop('antigravity_startup',None);messages=[]
         if values:
             try:
                 self._saving=True
@@ -656,6 +760,10 @@ class SettingsDialog(QDialog):
             from codex_startup import configure
             try:configure(codex_startup);self.draft.rebase({'codex_startup':codex_startup});messages.append('Codex 启动联动已保存。')
             except OSError as error:messages.append('Codex 启动联动保存失败：'+str(error)+'；可单独重试。')
+        if agy_startup is not None:
+            from antigravity_startup import configure as configure_agy
+            try:configure_agy(agy_startup);self.draft.rebase({'antigravity_startup':agy_startup});messages.append('Antigravity 启动联动已保存。')
+            except OSError as error:messages.append('Antigravity 启动联动保存失败：'+str(error)+'；可单独重试。')
         self.fill(self.draft.values);self.update_draft_state();self.status.setText('\n'.join(messages))
     def refresh_library(self):
         if not hasattr(self,'characters'):return
@@ -708,4 +816,18 @@ class SettingsDialog(QDialog):
         try:atomic_json(path,report);note='\n\n报告已保存：'+str(path)
         except OSError:note='\n\n报告文件保存失败；检测结果仍可查看。'
         self.connection_text.setPlainText(report.get('summary','检查完成')+note)
+    def check_antigravity_connection(self):
+        if self.agy_connection_job and self.agy_connection_job.isRunning():return
+        self.agy_connection_button.setEnabled(False)
+        if hasattr(self,'agy_path_toggle') and not self.agy_path_toggle.isChecked():self.agy_path_toggle.setChecked(True)
+        self.agy_connection_text.setPlainText('正在检查本机 Antigravity 与 CLI 额度…')
+        self.agy_connection_job=AntigravityConnectionJob(self);self.agy_connection_job.report.connect(self.agy_connection_done)
+        self.agy_connection_job.finished.connect(lambda:self.agy_connection_button.setEnabled(True));self.agy_connection_job.start()
+    def agy_connection_done(self,report):
+        from desktop import STATE_DIR
+        from desktop_core import atomic_json
+        path=STATE_DIR/'antigravity-connection-check.json'
+        try:atomic_json(path,report);note='\n\n报告已保存：'+str(path)
+        except OSError:note='\n\n报告文件保存失败；检测结果仍可查看。'
+        self.agy_connection_text.setPlainText(report.get('summary','检查完成')+note)
     def closeEvent(self,event):self.end_theme_preview();self.hide();event.ignore()

@@ -32,6 +32,7 @@ class DesktopPet(EnhancedPet):
     LAZY=True
     settingsChanged=Signal(dict)
     codexPresence=Signal(object)
+    antigravityPresence=Signal(object)
     connectionHealthChanged=Signal(dict)
     def __init__(self,monitor=True):
         self._video_yielded=False;self._fullscreen_yielded=False;self.video_yield=None
@@ -131,8 +132,12 @@ class DesktopPet(EnhancedPet):
         self.motion_timer.setTimerType(Qt.TimerType.PreciseTimer)
         from codex_startup import ExitGate
         self._codex_exit_gate=ExitGate();self._codex_polling=False;self._codex_closing=False
+        self._agy_exit_gate=ExitGate();self._agy_polling=False
         self.codexPresence.connect(self.observe_codex_presence)
-        self.codex_timer=QTimer(self);self.codex_timer.setInterval(2000);self.codex_timer.timeout.connect(self.poll_codex_presence)
+        self.antigravityPresence.connect(self.observe_antigravity_presence)
+        self.codex_timer=QTimer(self);self.codex_timer.setInterval(2000)
+        self.codex_timer.timeout.connect(self.poll_codex_presence)
+        self.codex_timer.timeout.connect(self.poll_antigravity_presence)
         if monitor:self.codex_timer.start()
         if monitor:
             from official_credit_rates import shared as official_rates
@@ -177,6 +182,24 @@ class DesktopPet(EnhancedPet):
         generation,value=packet
         if generation!=self._codex_exit_gate.generation:return
         if self._codex_exit_gate.observe(value):self.close()
+
+    def poll_antigravity_presence(self):
+        if not self.settings.get('antigravity_exit') or self._agy_polling or self._codex_closing:return
+        self._agy_polling=True
+        generation=self._agy_exit_gate.generation
+        def read():
+            from antigravity_startup import desktop_sessions
+            try:value=desktop_sessions()
+            except Exception:value=None
+            try:self.antigravityPresence.emit((generation,value))
+            except RuntimeError:pass
+        threading.Thread(target=read,name='BailongAntigravityPresence',daemon=True).start()
+    def observe_antigravity_presence(self,packet):
+        self._agy_polling=False
+        if self._codex_closing or not self.settings.get('antigravity_exit'):return
+        generation,value=packet
+        if generation!=self._agy_exit_gate.generation:return
+        if self._agy_exit_gate.observe(value):self.close()
 
     def asset_path(self,item):
         name=item.get('playbackFile') or item['file'].replace('.webm','.webp')
@@ -701,11 +724,12 @@ class DesktopPet(EnhancedPet):
             self.reactions.present=event.get('open')
             self.bubble.codex_open=event.get('open');self.bubble.evaluate_mode();return
         if event.get('kind')=='complete':
-            title=clean_text(event.get('title','Codex 任务'),70)
+            source_name='Antigravity' if event.get('source')=='antigravity' else 'Codex'
+            title=clean_text(event.get('title',f'{source_name} 任务'),70)
             self._priority=10
-            try:self.say('Codex 任务完成啦！\n'+title,14000)
+            try:self.say(f'{source_name} 任务完成啦！\n'+title,14000)
             finally:self._priority=0
-            self.notify('Codex 任务已完成',title);self._completion_quota_refresh.request()
+            self.notify(f'{source_name} 任务已完成',title);self._completion_quota_refresh.request()
             self.complete_animation(event)
             self.refresh_task_hint(event)
         else:
@@ -817,6 +841,8 @@ class DesktopPet(EnhancedPet):
             if 'card_anchor' not in values:candidate['card_anchor']=copy.deepcopy(self._card_anchor)
         if 'codex_exit' in values and values['codex_exit']!=previous.get('codex_exit'):
             self._codex_exit_gate.reset()
+        if 'antigravity_exit' in values and values['antigravity_exit']!=previous.get('antigravity_exit'):
+            self._agy_exit_gate.reset()
         scale_anchor=self._preview_character_rect or self.geometry()
         if scale_change:self._surface_preview=None;self._preview_character_rect=None
         self.settings=candidate
@@ -875,6 +901,14 @@ class DesktopPet(EnhancedPet):
                 self.settings=previous;self._card_anchor=copy.deepcopy(previous.get('card_anchor'));self.apply_settings({},save=False);raise
         if changing_theme:self._theme_preview=None;self._theme_preview_pending=False
         if any(previous[key]!=self.settings[key] for key in ('commentary','task_hint_visible')):self.refresh_task_hint()
+        prev_quota_src=previous.get('quota_source','auto')
+        prev_quota_eff=prev_quota_src if prev_quota_src in ('codex','antigravity') else ('antigravity' if previous.get('activity_source')=='antigravity' else 'codex')
+        if previous.get('activity_source','codex')!=self.settings.get('activity_source','codex'):
+            self.restart_activity()
+            if self.activity is not None:self.activity.request_tokens()
+        if prev_quota_eff!=self.effective_quota_source():
+            self.quota_windows=[];self.quota_observed=0
+            self.refresh_quota(manual=True)
         changed={key:copy.deepcopy(value) for key,value in self.settings.items() if previous.get(key)!=value}
         if changed:
             self.settings_revision+=1;self.settingsChanged.emit(changed)

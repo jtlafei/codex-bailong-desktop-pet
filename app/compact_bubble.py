@@ -815,7 +815,9 @@ class CompactBubble(Bubble):
             self.status_view.set_conversations(rows,extra,self.expanded,metadata)
         else:
             self.status_view.clear_conversations()
-            self.status_view.set_status('等待 Codex 新消息' if self.roster.items else self.status,self.expanded)
+            owner=self.owner_pet();src=getattr(owner,'settings',{}).get('activity_source','codex') if owner else 'codex'
+            idle_hint={'antigravity':'等待 Antigravity 新消息','both':'等待新的任务消息'}.get(src,'等待 Codex 新消息')
+            self.status_view.set_status(idle_hint if self.roster.items else self.status,self.expanded)
             if self.expanded:self.status_view._set_height(52)
     def refresh_status(self):
         """Keep static cards and chart clocks alive for text-only changes."""
@@ -1385,7 +1387,20 @@ class CompactBubble(Bubble):
             # The report reservation below already accounts for the target height.
             if report_open and self.expanded:placement=getattr(self,'_normal_placement_height',placement)
             if owner.y()-placement-8<area.top():y=owner.y()+owner.height()+8
-            if self.panel_page=='settings':
+            if self.panel_page=='status' and self.is_minimal():
+                edge=getattr(owner,'edge_dock',None)
+                canvas=QRectF(owner.rect())
+                bounds=edge.standing_bounds(canvas) if edge and hasattr(edge,'standing_bounds') else (edge.frame_bounds(canvas) if edge else QRectF())
+                if not bounds.isEmpty():
+                    offset=edge.standing_offset(canvas) if edge else QPointF()
+                    body=bounds.translated(offset).intersected(canvas).toAlignedRect().translated(owner.pos())
+                else:
+                    body=owner.frameGeometry()
+                gap=6
+                right=body.right()+1+gap;left=body.left()-gap-size.width()
+                x=right if right+size.width()<=area.right()+1 else left
+                y=body.bottom()+1-size.height()
+            elif self.panel_page=='settings':
                 right=owner.x()+owner.width()+8;left=owner.x()-size.width()-8
                 if right+size.width()<=area.right()+1:x,y=right,owner.y()
                 elif left>=area.left():x,y=left,owner.y()

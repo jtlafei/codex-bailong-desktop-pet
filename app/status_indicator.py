@@ -23,7 +23,7 @@ class StatusIndicator(QWidget):
         self.state='idle';self.active=0;self.waiting=0;self.completed=False
         self.busy_since=self.clock();self.completed_at=None;self.seen=deque(maxlen=64)
         self.unread=[];self.store=None;self.ledger=None;self.acknowledged_at=None;self.excluded_sessions=set()
-        self.island=False;self._last_signature=None
+        self.island=False;self._last_signature=None;self.source_label='Codex'
         self.completion_times={};self.session_summary=''
         self._hidden_at=self.clock();self._motion_offset=0.;self._motion_holds={'hidden'}
         self.motion=GlyphMotion(self._motion_now())
@@ -107,6 +107,10 @@ class StatusIndicator(QWidget):
 
     def observe(self,event):
         self._retire_resumed_notice(event)
+        if event.get('source')=='antigravity' or str(event.get('session','')).lower().startswith('antigravity:'):
+            self.source_label='Antigravity'
+        elif event.get('session') or event.get('source')=='codex':
+            self.source_label='Codex'
         if event.get('user_message') and event.get('session'):self.acknowledge(event['session'])
         was_busy=self.is_busy()
         self.state=event.get('state','idle')
@@ -172,10 +176,11 @@ class StatusIndicator(QWidget):
     def _sync(self):
         visual=self.visual()
         self.motion.set_state(visual,self._motion_now(),animate=self.isVisible() or 'surface' in self._motion_holds)
-        signature=(visual,self.state,self.active,self.waiting,len(self.unread))
+        signature=(visual,self.state,self.active,self.waiting,len(self.unread),self.source_label)
         if signature==self._last_signature:
             self._sync_timer();return
-        labels={'attention':'Codex 任务完成 · 点击确认已读，或在对应对话中回复','busy':'Codex 正在执行任务','waiting':'Codex 等待你输入或确认操作','paused':'Codex 任务已中断','warning':'Codex 未连接或监听异常','complete':'Codex 任务已完成 · 已确认','idle':'Codex 待命'}
+        name=self.source_label or 'Codex'
+        labels={'attention':f'{name} 任务完成 · 点击确认已读，或在对应对话中回复','busy':f'{name} 正在执行任务','waiting':f'{name} 等待你输入或确认操作','paused':f'{name} 任务已中断','warning':f'{name} 未连接或监听异常','complete':f'{name} 任务已完成 · 已确认','idle':f'{name} 待命'}
         text=labels[visual]
         if visual=='attention' and len(self.unread)>1:text+=f'\n{len(self.unread)} 条完成提醒待确认'
         if visual=='attention' and self.is_busy():text+='，还有任务正在执行'

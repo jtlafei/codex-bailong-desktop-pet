@@ -13,7 +13,7 @@ def _saved_paths(filename):
     # after the editor saves new paths; the next app start adopts the file.
     try:
         value=json.loads(Path(filename).read_text(encoding='utf-8'))
-        return {key:str(value.get(key,'')) for key in ('home','cli','source','wsl_distro','wsl_user','wsl_home','wsl_cli','wsl_path')} if isinstance(value,dict) else {}
+        return {key:str(value.get(key,'')) for key in ('home','cli','source','wsl_distro','wsl_user','wsl_home','wsl_cli','wsl_path','antigravity_home','antigravity_cli')} if isinstance(value,dict) else {}
     except (OSError,ValueError):return {}
 
 def saved_paths():return dict(_saved_paths(str(paths_file())))
@@ -23,11 +23,26 @@ def wsl_supported():
     # Windows must never route a macOS host through wsl.exe.
     return sys.platform!='darwin'
 
+def _validate_antigravity_paths(values,result):
+    for extra_key in ('antigravity_home','antigravity_cli'):
+        if extra_key in values:
+            raw_extra=str(values.get(extra_key,'')).strip().strip('"')
+            if raw_extra:
+                resolved=Path(os.path.expandvars(raw_extra)).expanduser().resolve()
+                if extra_key=='antigravity_home' and not resolved.is_dir():
+                    raise ValueError('所选 Antigravity 数据目录不存在。')
+                if extra_key=='antigravity_cli' and not resolved.is_file():
+                    raise ValueError('所选 Antigravity CLI (agy) 文件不存在。')
+                result[extra_key]=str(resolved)
+            else:
+                result[extra_key]=''
+    return result
+
 def validate_paths(values):
     if values.get('source')=='wsl':
         if not wsl_supported():raise ValueError('macOS 不支持 WSL 连接来源。')
         from wsl_codex import validate
-        return validate(values)
+        return _validate_antigravity_paths(values,validate(values))
     result={key:str(values.get(key,'')).strip().strip('"') for key in ('home','cli')}
     if 'source' in values:result.update({key:str(values.get(key,'')) for key in ('source','wsl_distro','wsl_user','wsl_home','wsl_cli','wsl_path')});result['source']='windows'
     if result['home']:
@@ -50,7 +65,7 @@ def validate_paths(values):
         import re
         if done.returncode or not re.search(r'codex(?:-cli)?\s+\d+\.\d+',done.stdout,re.I):raise ValueError('所选文件未返回可识别的 Codex CLI 版本。')
         result['cli']=str(cli)
-    return result
+    return _validate_antigravity_paths(values,result)
 
 def save_paths(values,destination=None):
     from desktop_core import atomic_json
@@ -200,6 +215,33 @@ def check_connection(query_quota=True,cancel=None):
     try:
         config=json.loads((root/'chat.json').read_text(encoding='utf-8'));report['chat_configured']=bool(config.get('providers'))
     except (OSError,ValueError):report['chat_configured']=False
+    try:
+        from antigravity_adapter import (
+            antigravity_home,antigravity_desktop_open,AntigravityLogCatalog,
+            hook_installed,find_agy_executable,read_antigravity_quota
+        )
+        agy_dir=antigravity_home()
+        agy_logs=AntigravityLogCatalog(agy_dir).discover(force=True)
+        agy_info=dict(
+            home=str(agy_dir),
+            home_exists=agy_dir.is_dir(),
+            desktop_open=antigravity_desktop_open(),
+            session_log_found=bool(agy_logs),
+            log_count=len(agy_logs),
+            hook_installed=hook_installed(),
+            cli_found=False,
+            quota_read=False,
+        )
+        try:
+            agy_info['cli']=find_agy_executable();agy_info['cli_found']=True
+            if query_quota:
+                agy_info['quota_windows']=read_antigravity_quota(timeout=8,cancel=cancel)
+                agy_info['quota_read']=bool(agy_info['quota_windows'])
+        except Exception as error:
+            agy_info['quota_error']=str(error)[:160]
+        report['antigravity']=agy_info
+    except Exception:
+        pass
     report['summary']=connection_summary(report);return report
 
 def connection_summary(r):
@@ -211,4 +253,15 @@ def connection_summary(r):
            '自动已读：'+('支持当前 Codex 本地标记' if r.get('read_tracking_available') else '当前版本无可读标记，可点桌宠图标确认'),
            '独立闲聊：'+('已有服务配置；密钥仅属于当前机器用户' if r.get('chat_configured') else '需在聊天页单独配置模型服务'),
            '数据目录：'+r.get('codex_home','')]
+    agy=r.get('antigravity')
+    if isinstance(agy,dict) and (agy.get('home_exists') or agy.get('cli_found') or agy.get('hook_installed')):
+        lines.extend([
+            '',
+            'Antigravity 连接检查',
+            '桌面应用：'+('已运行' if agy.get('desktop_open') is True else '未运行或权限暂不可确认'),
+            '会话日志 / Token：'+(f'已找到 {agy.get("log_count",0)} 个会话日志' if agy.get('session_log_found') else '尚无会话日志'),
+            '实时 Hook：'+('已安装（毫秒级状态推送）' if agy.get('hook_installed') else '未安装（使用日志轮询监听）'),
+            'CLI 额度（agy usage）：'+('查询成功' if agy.get('quota_read') else '已找到 CLI，但当前未返回额度' if agy.get('cli_found') else '未找到 agy CLI（安装 v1.5.22+ 后支持实时额度环）'),
+            '数据目录：'+agy.get('home',''),
+        ])
     return '\n'.join(lines)

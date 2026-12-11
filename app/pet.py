@@ -28,10 +28,15 @@ def clamp_position(position,size,area):
 class QuotaWorker(QThread):
     ready=Signal(object)
     failed=Signal(object)
-    def __init__(self,parent=None,manual=False):
-        super().__init__(parent);self.cancel=threading.Event();self.manual=manual
+    def __init__(self,parent=None,manual=False,quota_source='codex'):
+        super().__init__(parent);self.cancel=threading.Event();self.manual=manual;self.quota_source=quota_source
     def run(self):
-        try: self.ready.emit(quota_windows(read_quota(cancel=self.cancel,manual=self.manual)))
+        try:
+            if self.quota_source=='antigravity':
+                from antigravity_adapter import read_antigravity_quota
+                self.ready.emit(read_antigravity_quota(cancel=self.cancel))
+            else:
+                self.ready.emit(quota_windows(read_quota(cancel=self.cancel,manual=self.manual)))
         except Exception as error: self.failed.emit(error)
 
 class Bubble(QWidget):

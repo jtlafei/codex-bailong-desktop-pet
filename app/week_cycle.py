@@ -31,8 +31,10 @@ def context(windows,evidence,observed,source):
 
 def usage(db,cycle):
     """Bounded indexed read; exclude usage after the quota observation."""
+    columns={r[1] for r in db.execute('PRAGMA table_info(usage)')}
+    filter_sql=" AND (session IS NULL OR session NOT LIKE 'antigravity:%')" if 'session' in columns else ''
     return db.execute(
-        'SELECT COALESCE(SUM(tokens),0),COUNT(*) FROM usage WHERE stamp>=? AND stamp<=?',
+        f'SELECT COALESCE(SUM(tokens),0),COUNT(*) FROM usage WHERE stamp>=? AND stamp<=?{filter_sql}',
         (cycle['start'],cycle['through'])).fetchone()
 
 

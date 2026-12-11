@@ -4,7 +4,12 @@ from pathlib import Path
 from contextlib import closing
 
 def session_id(value):
-    text=str(value);match=re.search(r'([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',text)
+    text=str(value)
+    if text.lower().startswith('antigravity:'):
+        tail=text[len('antigravity:'):].strip()
+        match=re.search(r'([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',tail)
+        return 'antigravity:'+(match.group(1).lower() if match else tail.lower())
+    match=re.search(r'([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',text)
     return match.group(1).lower() if match else text
 
 def rollout_alias(path):
@@ -57,7 +62,7 @@ def subagent_sessions(home,ids):
     """Identify only proven child threads; missing metadata never hides a chat."""
     from codex_connection import is_wsl_source
     if is_wsl_source(home):return set()
-    ids=list(dict.fromkeys(session_id(sid) for sid in ids if sid))
+    ids=list(dict.fromkeys(session_id(sid) for sid in ids if sid and not str(sid).lower().startswith('antigravity:')))
     if not ids:return set()
     try:
         with closing(sqlite3.connect((Path(home)/'state_5.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
@@ -78,7 +83,7 @@ def attached_conversations(home,ids):
     A missing parent, unknown schema or cycle is not evidence to hide a chat.
     Read bounded metadata batches; do not read conversation messages.
     """
-    ids={session_id(s) for s in ids if s}
+    ids={session_id(s) for s in ids if s and not str(s).lower().startswith('antigravity:')}
     if not ids:return {}
     try:
         with closing(sqlite3.connect((Path(home)/'state_5.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
@@ -122,7 +127,7 @@ def conversation_display_name(metadata):
 
 def conversation_names(home,ids):
     """Fetch only display names for tracked sessions from the desktop store."""
-    ids=list(dict.fromkeys(session_id(sid) for sid in ids if sid))
+    ids=list(dict.fromkeys(session_id(sid) for sid in ids if sid and not str(sid).lower().startswith('antigravity:')))
     if not ids:return {}
     try:
         with closing(sqlite3.connect((Path(home)/'state_5.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
@@ -179,7 +184,7 @@ def seen_completed_turns(home,pending,continuations=None):
     if unread is None:return []
     aliases=continuations or {}
     unread=unread|{aliases[s] for s in unread if s in aliases}
-    keys=[(session_id(s),str(t)) for s,t in pending if session_id(s) not in unread and t]
+    keys=[(session_id(s),str(t)) for s,t in pending if not str(s).lower().startswith('antigravity:') and session_id(s) not in unread and t]
     if not keys:return []
     published={}
     try:
@@ -221,7 +226,7 @@ class ReadAcknowledgements:
 
 def terminal_conversations(home,pairs,continuations=None):
     """Bounded exact-turn repair for a missed log/IPC terminal, read-only."""
-    pairs=list(dict.fromkeys((session_id(s),str(t)) for s,t in pairs if s and t))[:128]
+    pairs=list(dict.fromkeys((session_id(s),str(t)) for s,t in pairs if s and t and not str(s).lower().startswith('antigravity:')))[:128]
     if not pairs:return []
     aliases=continuations or {}
     wanted=set(pairs)

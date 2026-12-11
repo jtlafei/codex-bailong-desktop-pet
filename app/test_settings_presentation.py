@@ -81,7 +81,7 @@ class SettingsPresentationTests(unittest.TestCase):
             self.assertEqual(button.size().toTuple(),(49,33))
             self.assertEqual(button.y(),index*37)
         self.assertFalse(self.editor.tabs.tabBar().isVisible())
-        for index in range(6):
+        for index in range(7):
             area=self.page(index)
             self.assertEqual(area.horizontalScrollBar().maximum(),0,index)
             self.assertEqual(area.verticalScrollBarPolicy(),Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -150,7 +150,7 @@ class SettingsPresentationTests(unittest.TestCase):
         from theme_runtime import set_theme_style,theme_style_source
         for button in self.editor.category_buttons:set_theme_style(button,theme_style_source(button))
         APP.processEvents()
-        self.assertEqual([button.height() for button in self.editor.category_buttons],[33]*6)
+        self.assertEqual([button.height() for button in self.editor.category_buttons],[33]*7)
         self.assertEqual(self.editor.mode.height(),28)
         self.assertTrue(self.editor.mode.property('largeCardPalette'))
     def test_display_options_and_custom_colors_are_directly_available(self):

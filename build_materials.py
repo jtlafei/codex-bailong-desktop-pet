@@ -53,9 +53,34 @@ def retain_publication_catalog(computed,existing):
                 raise ValueError('发布素材目录与本轮校验文件不一致：'+name+'/'+key)
     return existing
 
+def reuse_verified_catalog(existing):
+    """Reuse verified light files when original raw artwork is absent on this checkout."""
+    if not existing or not existing.get('releaseVersion'):return None
+    from animation_updates import validate_catalog
+    validate_catalog(existing,existing['releaseVersion'])
+    manifest=ROOT/'outputs/白龙桌宠素材/素材清单.json'
+    if not manifest.is_file():return None
+    light_files=existing['tiers']['light']['files']
+    for record in light_files:
+        target=(DEST/record['path']).resolve()
+        if not target.is_relative_to(DEST.resolve()) or not target.is_file():return None
+        if target.stat().st_size!=record['bytes'] or digest(target)!=record['sha256']:return None
+    manifest_record=next((r for r in light_files if r['path']==manifest.name),None)
+    if not manifest_record or digest(manifest)!=manifest_record['sha256']:return None
+    return existing
+
 def build():
+    catalog_path=ROOT/'app/material_catalog.json'
+    existing=json.loads(catalog_path.read_text(encoding='utf-8')) if catalog_path.is_file() else None
+    manifest=ROOT/'outputs/白龙桌宠素材/素材清单.json'
+    raw_items=all_items(json.loads(manifest.read_text(encoding='utf-8')))+seam_items(json.loads(manifest.read_text(encoding='utf-8')))
+    if any(not (ROOT/'outputs/白龙桌宠素材'/(item.get('playbackFile') or item['file'])).is_file() for item in raw_items):
+        reused=reuse_verified_catalog(existing)
+        if reused is not None:
+            print('reused verified light materials from build/materials/light',flush=True)
+            return reused
     optimized=optimize_all();DEST.mkdir(parents=True,exist_ok=True)
-    manifest=ROOT/'outputs/白龙桌宠素材/素材清单.json';shutil.copy2(manifest,DEST/manifest.name)
+    shutil.copy2(manifest,DEST/manifest.name)
     with ThreadPoolExecutor(max_workers=2) as pool:light=list(pool.map(convert,optimized['files']))
     hd=[dict(path=r['source'],bytes=r['optimizedBytes'],sha256=r['outputSha256'],resolution=720,frames=len(r['animation']['frames'])) for r in optimized['files']]
     descriptor=dict(path=manifest.name,bytes=manifest.stat().st_size,sha256=digest(manifest))
@@ -67,8 +92,6 @@ def build():
     tier=tiers['hd'];tag='materials-'+tier['id'];name='bailong-hd-'+tier['id']+'.zip'
     tier['url']=f'https://github.com/Wunsch2048/codex-bailong-desktop-pet/releases/download/{tag}/{name}'
     catalog=dict(schema=1,default='light',tiers=tiers)
-    catalog_path=ROOT/'app/material_catalog.json'
-    existing=json.loads(catalog_path.read_text(encoding='utf-8')) if catalog_path.is_file() else None
     catalog=retain_publication_catalog(catalog,existing)
     (ROOT/'app/material_catalog.json').write_text(json.dumps(catalog,ensure_ascii=False,indent=2),encoding='utf-8')
     proof=dict(passed=True,recipe=RECIPE,lightBytes=tiers['light']['bytes'],hdBytes=tier['bytes'],files=light)

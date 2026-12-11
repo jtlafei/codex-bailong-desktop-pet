@@ -28,19 +28,30 @@ def month_bounds(now=None):
     return start,end
 
 class TokenUsageIndex:
-    def __init__(self,path,home=None):
+    def __init__(self,path,home=None,activity_source='codex',antigravity_home=None):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True);self.legacy_path=self.path
+        self.activity_source=activity_source if activity_source in ('codex','both','antigravity') else 'codex'
         self.home=__import__('codex_connection').data_home(home)
+        from antigravity_adapter import antigravity_home as resolve_agy_home,AntigravityLogCatalog
+        self.agy_home=resolve_agy_home(antigravity_home)
         # Each selected source has an independent index; retain the old database
         # untouched rather than guessing which mixed historical rows belong here.
         import hashlib,os
         source=__import__('codex_connection').source_identity(self.home)
-        key=hashlib.sha256(source.encode('utf-8')).hexdigest()[:16]
-        self.path=self.path.with_name(self.path.stem+'-source-'+key+self.path.suffix)
+        if self.activity_source=='antigravity':
+            key=hashlib.sha256(('antigravity:'+str(self.agy_home)).encode('utf-8')).hexdigest()[:16]
+            self.path=self.path.with_name(self.path.stem+'-antigravity-'+key+self.path.suffix)
+        elif self.activity_source=='both':
+            key=hashlib.sha256(('both:'+source+'|'+str(self.agy_home)).encode('utf-8')).hexdigest()[:16]
+            self.path=self.path.with_name(self.path.stem+'-both-'+key+self.path.suffix)
+        else:
+            key=hashlib.sha256(source.encode('utf-8')).hexdigest()[:16]
+            self.path=self.path.with_name(self.path.stem+'-source-'+key+self.path.suffix)
         self.format_known={}
         self.legacy_import_pending=False
         from log_catalog import LogCatalog
-        self.catalog=LogCatalog(self.home)
+        self.catalog=LogCatalog(self.home) if self.activity_source!='antigravity' else None
+        self.agy_catalog=AntigravityLogCatalog(self.agy_home) if self.activity_source!='codex' else None
         self._maintenance=None;self._maintenance_result=None
         self._closed_days=None
         self._scan_queue=deque()
@@ -81,6 +92,7 @@ class TokenUsageIndex:
 
     def import_legacy(self,db):
         """Attribute retained history using file/session metadata; never move the old DB."""
+        if self.activity_source=='antigravity':return True
         if __import__('codex_connection').is_wsl_source(self.home):return True
         if not self.legacy_path.is_file():return True
         savepoint=False
@@ -119,10 +131,13 @@ class TokenUsageIndex:
         from token_analytics import daily_model_rows
         now=time.time() if now is None else now
         midnight=datetime.fromtimestamp(now).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
-        files=self.catalog.discover(check=True)
+        codex_files=self.catalog.discover(check=True) if self.catalog else set()
+        agy_files=self.agy_catalog.discover(check=True) if self.agy_catalog else set()
+        files=codex_files|agy_files
+        catalog_errors=(self.catalog.errors if self.catalog else 0)+(self.agy_catalog.errors if self.agy_catalog else 0)
         self.project_files=tuple(files)
         queue=deque(self._scan_queue or sorted(files))
-        errors,readable,schema_errors=self._scan_counts if self._scan_queue else (self.catalog.errors,0,0)
+        errors,readable,schema_errors=self._scan_counts if self._scan_queue else (catalog_errors,0,0)
         closed_days=self._closed_days
         if closed_days and closed_days[2]!=self._index_signature():closed_days=None
         # Publish the cache only after the index transaction commits.
@@ -156,22 +171,24 @@ class TokenUsageIndex:
             if not readable:
                 result['partial']=True
                 if not result.get('history_days'):result['unavailable']=True;result['report']={}
-            if cycle:
-                from week_cycle import summarize,usage
-                used,records=usage(db,cycle)
-                result['week_cycle']=summarize(cycle,used,records,
-                    readable>0 and not result['partial'] and not result.get('unavailable'),now)
-            from quota_history import import_step,snapshot as quota_history_snapshot
-            progress=import_step(db,files,stop)
-            if not stop() and now>=getattr(self,'_next_quota_speed_scan',0):
-                from quota_speed_evidence import backfill
-                self._next_quota_speed_scan=now+120
-                backfill(db,self.home,now,stop,verified=self.__dict__.setdefault('_quota_speed_ranges',{}))
-            result['quota_history']=quota_history_snapshot(db,cycle,now,
-                readable>0 and not result['partial'] and not result.get('unavailable'),progress)
+            if self.activity_source!='antigravity':
+                if cycle:
+                    from week_cycle import summarize,usage
+                    used,records=usage(db,cycle)
+                    result['week_cycle']=summarize(cycle,used,records,
+                        readable>0 and not result['partial'] and not result.get('unavailable'),now)
+                from quota_history import import_step,snapshot as quota_history_snapshot
+                progress=import_step(db,codex_files,stop)
+                if not stop() and now>=getattr(self,'_next_quota_speed_scan',0):
+                    from quota_speed_evidence import backfill
+                    self._next_quota_speed_scan=now+120
+                    backfill(db,self.home,now,stop,verified=self.__dict__.setdefault('_quota_speed_ranges',{}))
+                result['quota_history']=quota_history_snapshot(db,cycle,now,
+                    readable>0 and not result['partial'] and not result.get('unavailable'),progress)
             from project_cost import update as update_projects,snapshot as project_snapshot
             project_progress=update_projects(db,files,stop)
-            result['projects']=project_snapshot(db,now,project_progress,files,self.home,calendar_range)
+            project_home=self.home if self.activity_source!='antigravity' else None
+            result['projects']=project_snapshot(db,now,project_progress,files,project_home,calendar_range)
             from rate_index import update as rate_update,snapshot as rate_snapshot
             rate_progress=rate_update(db,files,stop)
             result['rates']=rate_snapshot(db,time.time() if now is None else now,rate_progress,include_output=True)
@@ -210,7 +227,8 @@ class TokenUsageIndex:
     def project_snapshot(self,progress,calendar_range=None):
         from project_cost import snapshot
         with closing(sqlite3.connect(self.path,timeout=.5)) as db, db:
-            return snapshot(db,time.time(),progress,self.project_files,self.home,calendar_range)
+            project_home=self.home if self.activity_source!='antigravity' else None
+            return snapshot(db,time.time(),progress,self.project_files,project_home,calendar_range)
 
     def snapshot(self,db,now=None,errors=0,model_rows=None):
         now=time.time() if now is None else now;start,end=month_bounds(now)
@@ -224,11 +242,12 @@ class TokenUsageIndex:
             if day in days:days[day]=value
         current=datetime.fromtimestamp(now);midnight=current.replace(hour=0,minute=0,second=0,microsecond=0)
         hours,hour_models=hourly_usage(db,midnight.timestamp(),now,include_end=True)
+        source_label={'codex':'本机 Codex 日志','antigravity':'本机 Antigravity 日志','both':'本机 Codex 与 Antigravity 日志'}.get(self.activity_source,'本机 Codex 日志')
         return {'_usage_rowid':db.execute('SELECT COALESCE(MAX(rowid),0) FROM usage').fetchone()[0],
                 'report':report,'month':start.strftime('%Y-%m'),'days':days,'total':sum(days.values()),
                 'history_days':history,'history_start':min(history,default=None),'all_total':sum(history.values()),
                 'today':current.strftime('%Y-%m-%d'),'hours':hours,'hour_models':hour_models,
-                'checked':now,'partial':bool(errors),'source':'本机 Codex 日志'}
+                'checked':now,'partial':bool(errors),'source':source_label}
 
 
 TOKEN_RANGES=('all','30d','7d','day')

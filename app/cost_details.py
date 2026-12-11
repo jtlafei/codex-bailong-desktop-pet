@@ -89,6 +89,28 @@ def detail_snapshot(db_path,project,period='all',now=None,cancel=lambda:False,ho
         if home is not None:
             from session_read_state import conversation_names
             for sid,name in conversation_names(home,session_rows).items():session_rows[sid]['name']=' '.join(name.split())[:240]
+        from antigravity_adapter import antigravity_home_from_log,is_antigravity_session,resolve_antigravity_titles
+        agy_by_home={}
+        for path,offset,saved,revision in sources:
+            try:meta=json.loads(saved)
+            except (ValueError,TypeError):continue
+            sid=meta.get('session','')
+            if sid in session_rows and is_antigravity_session(sid):
+                agy_root=antigravity_home_from_log(path)
+                if agy_root is not None:
+                    agy_by_home.setdefault(agy_root,set()).add(sid)
+        agy_titles={}
+        for agy_root,sids in agy_by_home.items():
+            agy_titles.update(resolve_antigravity_titles(sids,home=agy_root))
+        for sid,title in agy_titles.items():
+            if sid in session_rows and title:
+                session_rows[sid]['name']=' '.join(str(title).split())[:240]
+        for path,offset,saved,revision in sources:
+            try:meta=json.loads(saved)
+            except (ValueError,TypeError):continue
+            sid=meta.get('session','')
+            if sid in session_rows and meta.get('title') and session_rows[sid]['name']=='会话 '+sid[-8:]:
+                session_rows[sid]['name']=' '.join(str(meta['title']).split())[:240]
         return sorted(session_rows.values(),key=lambda s:-s['cost'])
 
 def export_rows(data,period,query,archive):

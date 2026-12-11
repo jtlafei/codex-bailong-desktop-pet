@@ -14,7 +14,7 @@ def entry_paths(root,system):
             if ctypes.windll.shell32.SHGetFolderPathW(None,csidl,None,0,buffer):raise OSError('无法确定快捷方式目录')
             return Path(buffer.value)
         desktop=folder(16);start=folder(11);startup=folder(7)
-        paths.extend([desktop/'白龙桌宠增强版.lnk',desktop/'白龙桌宠.lnk',start/'Programs/白龙桌宠增强版.lnk',startup/'BailongEnhanced.vbs',startup/'白龙桌宠增强版.lnk',startup/'BailongCodexSync.vbs',startup/'BailongCodexSync.lnk'])
+        paths.extend([desktop/'AI桌宠.lnk',desktop/'白龙桌宠增强版.lnk',desktop/'白龙桌宠.lnk',start/'Programs/AI桌宠.lnk',start/'Programs/白龙桌宠增强版.lnk',startup/'BailongEnhanced.vbs',startup/'白龙桌宠增强版.lnk',startup/'BailongCodexSync.vbs',startup/'BailongCodexSync.lnk',startup/'BailongAntigravitySync.vbs',startup/'BailongAntigravitySync.lnk'])
     return paths
 
 REGISTRY=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\BailongEnhanced'
@@ -41,7 +41,7 @@ def capture_entries(root,system):
 
 def restore_entries(root,snapshot,system):
     expected={str(p) for p in entry_paths(root,system)}
-    optional={p for p in expected if Path(p).name in ('BailongCodexSync.vbs','BailongCodexSync.lnk')}
+    optional={p for p in expected if Path(p).name in ('AI桌宠.lnk','BailongCodexSync.vbs','BailongCodexSync.lnk','BailongAntigravitySync.vbs','BailongAntigravitySync.lnk')}
     files=set(snapshot['files'])
     if not expected-optional<=files<=expected:raise ValueError('恢复入口范围无效')
     for name,value in snapshot['files'].items():

@@ -193,6 +193,11 @@ def codex_conversation_url(session):
     import re
     from uuid import UUID
     from session_read_state import session_id
+    from antigravity_adapter import is_antigravity_session,raw_conversation_id
+    if is_antigravity_session(session):
+        cid=raw_conversation_id(session)
+        if not cid:raise OSError('该会话缺少有效的 Antigravity 会话 ID')
+        return 'antigravity://conversation/'+cid
     try:sid=str(UUID(session_id(session)))
     except (ValueError,AttributeError,TypeError):raise OSError('该会话缺少有效的 Codex 会话 ID') from None
     if str(session).lower()!=sid and not re.fullmatch(r'rollout-[0-9Tt_.:-]+-'+re.escape(sid),str(session),re.I):
@@ -200,6 +205,10 @@ def codex_conversation_url(session):
     return 'codex://threads/'+sid
 
 def open_codex(session=None):
+    from antigravity_adapter import is_antigravity_session,open_antigravity
+    if session is not None and is_antigravity_session(session):
+        open_antigravity()
+        return
     from codex_connection import is_wsl_source,saved_paths
     if is_wsl_source():
         from wsl_codex import command

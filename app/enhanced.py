@@ -20,6 +20,9 @@ if __name__=='__main__' and '--cleanup-storage-migration' in sys.argv:
 if __name__=='__main__' and '--watch-codex' in sys.argv:
     from codex_startup import main as watch_codex
     raise SystemExit(watch_codex())
+if __name__=='__main__' and '--watch-antigravity' in sys.argv:
+    from antigravity_startup import main as watch_antigravity
+    raise SystemExit(watch_antigravity())
 
 from bundled_tls import OPENSSL_DLLS, check_startup as check_bundled_tls
 if __name__=='__main__' and not check_bundled_tls():
@@ -50,18 +53,29 @@ def save_json(path,value):
 
 class ActivityThread(QThread):
     event=Signal(object)
-    def __init__(self,parent=None,home=None):
+    def __init__(self,parent=None,home=None,activity_source='codex',antigravity_home=None):
         super().__init__(parent)
         self.stop=threading.Event()
-        self.tail=RolloutTail(home)
+        self.activity_source=activity_source if activity_source in ('codex','both','antigravity') else 'codex'
+        self.codex_enabled=self.activity_source in ('codex','both')
+        self.agy_enabled=self.activity_source in ('both','antigravity')
+        self.tail=RolloutTail(home) if self.codex_enabled else None
+        from antigravity_adapter import AntigravityTail
+        self.agy_tail=AntigravityTail(antigravity_home,state_dir=STATE_DIR) if self.agy_enabled else None
         from live_rate import LiveOutputRate
-        self.output_rate=LiveOutputRate();self.tail.rate_observer=self.output_rate.ingest;self.last_output_rate=None
-        from codex_connection import is_wsl_source
+        self.output_rate=LiveOutputRate();self.last_output_rate=None
+        if self.tail is not None:self.tail.rate_observer=self.output_rate.ingest
+        if self.agy_tail is not None:self.agy_tail.rate_observer=self.output_rate.ingest
+        from codex_connection import is_wsl_source,data_home
         from wsl_codex import state_dir
-        self.wsl=is_wsl_source(self.tail.home);self.session_dir=state_dir(STATE_DIR,self.tail.home)
-        self.token_index=TokenUsageIndex(STATE_DIR/'token-usage.sqlite3',home);self.last_token_scan=0;self.token_wake=threading.Event();self.token_reader=None
+        codex_home=self.tail.home if self.tail is not None else data_home(home)
+        self.wsl=self.codex_enabled and is_wsl_source(codex_home);self.session_dir=state_dir(STATE_DIR,codex_home)
+        self.token_index=TokenUsageIndex(STATE_DIR/'token-usage.sqlite3',home,activity_source=self.activity_source,antigravity_home=antigravity_home)
+        self.last_token_scan=0;self.token_wake=threading.Event();self.token_reader=None
         from live_today import LiveTodayTotal
-        self.today_total=LiveTodayTotal(self.token_index.path);self.tail.usage_observer=self.today_total.ingest;self.last_live_today=None
+        self.today_total=LiveTodayTotal(self.token_index.path);self.last_live_today=None
+        if self.tail is not None:self.tail.usage_observer=self.today_total.ingest
+        if self.agy_tail is not None:self.agy_tail.usage_observer=self.today_total.ingest_delta
         self.week_cycle=None
         self.project_range=None
         self.project_wake=threading.Event()
@@ -75,19 +89,35 @@ class ActivityThread(QThread):
         self.last_health_scan=-10
         from activity_targets import ActivityTargets
         self.targets=ActivityTargets();self.context_lock=threading.Lock();self.displayed=();self.visited=();self.last_active_scan=-20
+    def _combined_counts(self):
+        codex_active=0;codex_waiting=0
+        if self.tail is not None:
+            for x in self.tail.reducer.sessions.values():
+                if x.source_hidden:continue
+                if (not x.done or x.compacting) and not (x.runtime_turn==x.turn and x.runtime_active is False):codex_active+=1
+                if bool(x.waiting_reason) and not x.done:codex_waiting+=1
+        agy_active=self.agy_tail.reducer.active_count() if self.agy_tail is not None else 0
+        agy_waiting=self.agy_tail.reducer.waiting_count() if self.agy_tail is not None else 0
+        return codex_active+agy_active,codex_waiting+agy_waiting
+    def _merge_health(self,codex_h,agy_h):
+        rank={'available':3,'degraded':2,'unavailable':1,'unknown':0}
+        if not codex_h:return dict(agy_h)
+        if not agy_h:return dict(codex_h)
+        return dict(codex_h) if rank.get(codex_h.get('state'),0)>=rank.get(agy_h.get('state'),0) else dict(agy_h)
     def run(self):
-        from codex_live_status import LiveStatusReader
-        if self.wsl:
-            from wsl_codex import LogOnlyLiveReader
-            LiveStatusReader=LogOnlyLiveReader
-        self.live_reader=LiveStatusReader(self.stop,
-            lambda sid,on,turn:self.live_events.put(('compacting',sid,on,turn)),
-            lambda sid,reason,turn:self.live_events.put(('waiting',sid,reason,turn)),
-            lambda sid,on,turn:self.live_events.put(('activity',sid,on,turn)),
-            lambda sid,status,turn:self.live_events.put(('terminal',sid,status,turn)))
-        self.live_reader.start()
-        while not self.stop.is_set():
+        if self.codex_enabled:
+            from codex_live_status import LiveStatusReader
             if self.wsl:
+                from wsl_codex import LogOnlyLiveReader
+                LiveStatusReader=LogOnlyLiveReader
+            self.live_reader=LiveStatusReader(self.stop,
+                lambda sid,on,turn:self.live_events.put(('compacting',sid,on,turn)),
+                lambda sid,reason,turn:self.live_events.put(('waiting',sid,reason,turn)),
+                lambda sid,on,turn:self.live_events.put(('activity',sid,on,turn)),
+                lambda sid,status,turn:self.live_events.put(('terminal',sid,status,turn)))
+            self.live_reader.start()
+        while not self.stop.is_set():
+            if self.wsl and not self.agy_enabled:
                 from wsl_codex import running,unc_parts
                 if not running(unc_parts(self.tail.home)[0]):
                     if time.monotonic()-self.last_health_scan>=10:
@@ -107,73 +137,110 @@ class ActivityThread(QThread):
                 pending=[k for k in pending if isinstance(k,list) and len(k)==2 and all(isinstance(v,str) for v in k)]
                 history_due=time.monotonic()-self.last_active_scan>=15
                 with self.context_lock:displayed=self.displayed;visited=self.visited
-                self.targets.sync(self.tail.reducer.sessions,pending,displayed,visited)
-                self.tail.set_pins(self.targets.pinned());batch=self.tail.poll()
+                batch=[]
+                wsl_offline=False
+                if self.codex_enabled and self.wsl:
+                    from wsl_codex import running,unc_parts
+                    wsl_offline=not running(unc_parts(self.tail.home)[0])
+                if self.codex_enabled and not wsl_offline:
+                    self.targets.sync(self.tail.reducer.sessions,pending,displayed,visited)
+                    self.tail.set_pins(self.targets.pinned());batch.extend(self.tail.poll())
+                if self.agy_tail is not None:
+                    agy_batch=self.agy_tail.poll()
+                    # In dual-source mode, suppress initial Antigravity offline banner when Codex is already active/ready.
+                    if self.codex_enabled:
+                        agy_batch=[e for e in agy_batch if not (e.get('kind')=='status' and not e.get('session') and e.get('state') in ('idle','offline'))]
+                    batch.extend(agy_batch)
                 live_today=self.today_total.snapshot()
                 if live_today is not None and live_today!=self.last_live_today:
                     self.last_live_today=live_today;self.event.emit(dict(kind='live_today_tokens',value=live_today))
                 live_rate=self.output_rate.snapshot()
                 for item in live_rate['details']:
-                    record=self.tail.reducer.sessions.get(item['session'])
-                    item['name']=self.conversation_names.get(session_id(item['session'])) or (record.title if record else '') or '会话 '+session_id(item['session'])[:8]
+                    sid_key=item['session']
+                    record=self.tail.reducer.sessions.get(sid_key) if self.tail is not None else None
+                    if record is None and self.agy_tail is not None:
+                        record=self.agy_tail.reducer.sessions.get(sid_key)
+                    item['name']=self.conversation_names.get(session_id(sid_key)) or (record.title if record else '') or '会话 '+session_id(sid_key)[-8:]
                 if live_rate!=self.last_output_rate:
                     self.last_output_rate=live_rate;self.event.emit(dict(kind='live_output_rate',value=live_rate))
                 if history_due:
                     self.last_active_scan=time.monotonic()
-                if history_due and not self.wsl:
-                    seeds=active_conversations(self.tail.home,self.tail.continuations)
-                    aliases={session_id(sid):sid for sid in self.tail.reducer.sessions}
-                    restored=set();statuses=[]
-                    for event in seeds:
-                        sid=event['session'];key=(sid,event['turn'])
-                        if key in self.restored_turns:
-                            restored.add(key);continue
-                        alias=aliases.get(sid,sid)
-                        state=self.tail.reducer.restore_active(alias,event)
-                        if state:
-                            restored.add(key);statuses.append((alias,state))
-                    self.restored_turns=restored
-                    for alias,state in statuses:
-                        batch.append(dict(self.tail.reducer._status(alias,state),historical_snapshot=True))
-                self.targets.sync(self.tail.reducer.sessions,pending,displayed,visited)
-                if history_due and not self.wsl:
-                    unfinished={session_id(sid):s.turn for sid,s in self.tail.reducer.sessions.items() if not s.done and not s.source_hidden and s.turn}
-                    ids=self.targets.choose('terminal',128,unfinished)
-                    for sid,turn,status in terminal_conversations(self.tail.home,[(sid,unfinished[sid]) for sid in ids],self.tail.continuations):
-                        batch.extend(self.tail.reducer.terminate(self.targets.alias(sid),status,turn))
-                self.live_reader.set_targets(self.targets.ipc_targets())
-                while not self.live_events.empty():
-                    phase,sid,value,turn=self.live_events.get_nowait();target=self.targets.alias(sid)
-                    if target in self.tail.reducer.sessions:
-                        if phase=='terminal':
-                            batch.extend(self.tail.reducer.terminate(target,value,turn));continue
-                        if phase=='activity':
-                            batch.extend(self.tail.reducer.runtime_events(target,value,turn));continue
-                        apply=self.tail.reducer.set_waiting if phase=='waiting' else self.tail.reducer.set_compacting
-                        batch.extend(apply(target,value,turn))
+                if self.codex_enabled and not wsl_offline:
+                    if history_due and not self.wsl:
+                        seeds=active_conversations(self.tail.home,self.tail.continuations)
+                        aliases={session_id(sid):sid for sid in self.tail.reducer.sessions}
+                        restored=set();statuses=[]
+                        for event in seeds:
+                            sid=event['session'];key=(sid,event['turn'])
+                            if key in self.restored_turns:
+                                restored.add(key);continue
+                            alias=aliases.get(sid,sid)
+                            state=self.tail.reducer.restore_active(alias,event)
+                            if state:
+                                restored.add(key);statuses.append((alias,state))
+                        self.restored_turns=restored
+                        for alias,state in statuses:
+                            batch.append(dict(self.tail.reducer._status(alias,state),historical_snapshot=True))
+                    self.targets.sync(self.tail.reducer.sessions,pending,displayed,visited)
+                    if history_due and not self.wsl:
+                        unfinished={session_id(sid):s.turn for sid,s in self.tail.reducer.sessions.items() if not s.done and not s.source_hidden and s.turn}
+                        ids=self.targets.choose('terminal',128,unfinished)
+                        for sid,turn,status in terminal_conversations(self.tail.home,[(sid,unfinished[sid]) for sid in ids],self.tail.continuations):
+                            batch.extend(self.tail.reducer.terminate(self.targets.alias(sid),status,turn))
+                    if self.live_reader is not None:
+                        self.live_reader.set_targets(self.targets.ipc_targets())
+                    while not self.live_events.empty():
+                        phase,sid,value,turn=self.live_events.get_nowait();target=self.targets.alias(sid)
+                        if target in self.tail.reducer.sessions:
+                            if phase=='terminal':
+                                batch.extend(self.tail.reducer.terminate(target,value,turn));continue
+                            if phase=='activity':
+                                batch.extend(self.tail.reducer.runtime_events(target,value,turn));continue
+                            apply=self.tail.reducer.set_waiting if phase=='waiting' else self.tail.reducer.set_compacting
+                            batch.extend(apply(target,value,turn))
                 if time.monotonic()-self.last_name_scan>=3:
                     self.last_name_scan=time.monotonic()
-                    ids=self.targets.choose('names',128);names={} if self.wsl else conversation_names(self.tail.home,ids)
+                    names={}
+                    if self.codex_enabled and not wsl_offline and not self.wsl:
+                        ids=self.targets.choose('names',128);names.update(conversation_names(self.tail.home,ids))
+                    if self.agy_tail is not None:
+                        self.agy_tail.sync_titles()
+                        for sid,s in self.agy_tail.reducer.sessions.items():
+                            if s.title and s.title!='Antigravity 对话':names[sid]=s.title
                     if names:
                         self.conversation_names.update(names)
-                        self.conversation_names={sid:name for sid,name in self.conversation_names.items() if sid in self.targets.entries}
+                        valid_keys=set(self.targets.entries)|(set(self.agy_tail.reducer.sessions) if self.agy_tail is not None else set())
+                        self.conversation_names={sid:name for sid,name in self.conversation_names.items() if sid in valid_keys}
                         self.event.emit(dict(kind='conversation_names',names=names))
-                from session_read_state import session_id
+                total_active,total_waiting=self._combined_counts()
                 for event in batch:
+                    if event.get('kind')=='status':
+                        if self.agy_enabled and self.codex_enabled:
+                            event=dict(event,active=total_active,waiting=total_waiting)
+                            if not event.get('session') and total_active>0 and event.get('state') in ('idle','offline'):
+                                continue
                     name=self.conversation_names.get(session_id(event.get('session','')))
                     if name:event['title']=name;event['conversation_name']=name
                     self.event.emit(event)
-                if self.desktop_open is not True:self.read_acknowledgements.first_read.clear()
-                if self.desktop_open is True and time.monotonic()-self.last_read_scan>=2:
-                    self.last_read_scan=time.monotonic()
-                    seen=self.read_acknowledgements.poll(self.tail.home,pending,continuations=self.tail.continuations)
-                    if seen:self.event.emit(dict(kind='read_receipts',seen=seen))
+                if self.codex_enabled and not wsl_offline:
+                    if self.desktop_open is not True:self.read_acknowledgements.first_read.clear()
+                    if self.desktop_open is True and time.monotonic()-self.last_read_scan>=2:
+                        self.last_read_scan=time.monotonic()
+                        seen=self.read_acknowledgements.poll(self.tail.home,pending,continuations=self.tail.continuations)
+                        if seen:self.event.emit(dict(kind='read_receipts',seen=seen))
                 if time.monotonic()-self.last_health_scan>=10:
                     self.last_health_scan=time.monotonic()
-                    from session_read_state import read_tracking_probe
-                    read=read_tracking_probe(self.tail.home)
-                    if self.desktop_open is False and read['state']=='available':read.update(state='degraded',code='codex_closed')
-                    values=dict(tasks=self.tail.health,completion=dict(self.tail.health),read=read,compaction=self.live_reader.health_snapshot())
+                    if self.codex_enabled and not wsl_offline:
+                        from session_read_state import read_tracking_probe
+                        read=read_tracking_probe(self.tail.home)
+                        if self.desktop_open is False and read['state']=='available':read.update(state='degraded',code='codex_closed')
+                        task_health=self._merge_health(self.tail.health,self.agy_tail.health if self.agy_tail is not None else None)
+                        values=dict(tasks=task_health,completion=dict(task_health),read=read,compaction=self.live_reader.health_snapshot())
+                    elif self.agy_tail is not None:
+                        task_health=dict(self.agy_tail.health)
+                        values=dict(tasks=task_health,completion=dict(task_health))
+                    else:
+                        values={key:dict(state='unavailable',code='wsl_stopped') for key in ('tasks','completion','tokens','compaction')}
                     self.event.emit(dict(kind='connection_health',capabilities=values))
             except Exception:
                 self.event.emit({'kind':'monitor_error','text':'状态监听暂时不可用，稍后重试'})
@@ -228,10 +295,22 @@ class ActivityThread(QThread):
         self.event.emit(dict(kind='project_cost',projects=result))
     def read_presence(self):
         from desktop_services import codex_desktop_open
-        try:value=codex_desktop_open()
-        except Exception:value=None
-        self.desktop_open=value
-        if not self.stop.is_set():self.event.emit(dict(kind='codex_presence',open=value))
+        from antigravity_adapter import antigravity_desktop_open
+        codex_val=None;agy_val=None
+        if self.codex_enabled:
+            try:codex_val=codex_desktop_open()
+            except Exception:codex_val=None
+        if self.agy_enabled:
+            try:agy_val=antigravity_desktop_open()
+            except Exception:agy_val=None
+        self.desktop_open=codex_val
+        if self.activity_source=='antigravity':
+            present=agy_val
+        elif self.activity_source=='both':
+            present=True if (codex_val is True or agy_val is True) else (False if (codex_val is False and agy_val is False) else None)
+        else:
+            present=codex_val
+        if not self.stop.is_set():self.event.emit(dict(kind='codex_presence',open=present,codex_open=codex_val,antigravity_open=agy_val))
     def read_tokens(self):
         run,_=self.token_runs.reserve()
         self.event.emit({'kind':'token_busy','busy':True,'run_id':run})
@@ -362,7 +441,7 @@ class EnhancedPet(Pet):
         self.settings,self.settings_read_failed=self.read_settings(CONFIG)
         self.enhanced_ready=False
         super().__init__()
-        self.setWindowTitle('白龙桌宠增强版')
+        self.setWindowTitle('AI桌宠')
         self.bubble.close()
         self.bubble.deleteLater()
         self.bubble=HeadBubble(self)
@@ -458,7 +537,7 @@ class EnhancedPet(Pet):
         if isinstance(pos,list) and len(pos)==2:
             self.move(self.constrained_position(QPoint(int(pos[0]),int(pos[1]))))
         if monitor:
-            self.activity=ActivityThread(self)
+            self.activity=ActivityThread(self,activity_source=self.settings.get('activity_source','codex'))
             self.activity.event.connect(self.on_activity)
             self.activity.start()
             self.reset_worker=ResetThread(self)
@@ -576,6 +655,22 @@ class EnhancedPet(Pet):
         if self.enhanced_ready and self.sound and self._interaction_sound:
             super().play_click_sound()
 
+    def effective_quota_source(self):
+        selected=self.settings.get('quota_source','auto')
+        if selected in ('codex','antigravity'):return selected
+        return 'antigravity' if self.settings.get('activity_source')=='antigravity' else 'codex'
+
+    def restart_activity(self):
+        if self.closing or self.activity is None:return
+        old=self.activity
+        try:old.event.disconnect(self.on_activity)
+        except (TypeError,RuntimeError):pass
+        old.stop.set()
+        old.wait(3000)
+        self.activity=ActivityThread(self,activity_source=self.settings.get('activity_source','codex'))
+        self.activity.event.connect(self.on_activity)
+        self.activity.start()
+
     def refresh_quota(self,manual=False):
         if self.closing:return None
         run,_=self.quota_runs.reserve()
@@ -584,7 +679,7 @@ class EnhancedPet(Pet):
         self.quota_inflight=True
         self.bubble.set_quota_busy(True)
         try:
-            self.worker=QuotaWorker(self,manual=manual)
+            self.worker=QuotaWorker(self,manual=manual,quota_source=self.effective_quota_source())
             self.worker.ready.connect(self.quota_ready)
             self.worker.failed.connect(self.quota_failed)
             self.worker.finished.connect(self.worker.deleteLater)
@@ -605,7 +700,7 @@ class EnhancedPet(Pet):
         self.play(self.manifest['quotaAnimation'],'quota')
         self.bubble.show_quota=True
         self.bubble.enabled=True
-        self.say('正在读取 Codex 剩余额度…',3000)
+        self.say('正在读取 Antigravity 剩余额度…' if self.effective_quota_source()=='antigravity' else '正在读取 Codex 剩余额度…',3000)
         self.refresh_quota(manual=True)
 
     def quota_ready(self,windows):
@@ -626,11 +721,27 @@ class EnhancedPet(Pet):
         self.bubble.set_quota_busy(False)
         self.worker=None
         from cli_launch_health import STARTUP_ERRORS
-        startup=getattr(error,'code',None) in STARTUP_ERRORS
+        code=getattr(error,'code',None)
+        startup=code in STARTUP_ERRORS
+        agy_mode=self.effective_quota_source()=='antigravity'
         if self.quota_windows:
-            self.render_quota('Codex启动失败，点击刷新重试' if startup else '接口暂不可用，下方为上次记录')
+            if agy_mode and code=='cli_missing':
+                caption='未找到 agy CLI，下方为上次记录'
+            elif agy_mode and code=='authentication':
+                caption='agy 尚未登录，下方为上次记录'
+            else:
+                caption='Codex启动失败，点击刷新重试' if startup else '接口暂不可用，下方为上次记录'
+            self.render_quota(caption)
         else:
-            self.bubble.quota_caption='Codex启动失败，点击刷新重试' if startup else '额度暂不可用，双击可重试'
+            if agy_mode and code=='cli_missing':
+                caption='未安装 agy CLI，安装登录后双击重试'
+            elif agy_mode and code=='authentication':
+                caption='agy 尚未登录，登录后双击重试'
+            elif agy_mode and code=='timeout':
+                caption='agy 额度查询超时，双击可重试'
+            else:
+                caption='Codex启动失败，点击刷新重试' if startup else '额度暂不可用，双击可重试'
+            self.bubble.quota_caption=caption
             self.bubble.redraw()
             self.position_bubble()
             self._refresh_tray_icon()
@@ -638,17 +749,20 @@ class EnhancedPet(Pet):
         self.refresh_flow.result('quota',run,False)
 
     def update_quota(self,windows,observed,source):
+        if source=='session' and self.effective_quota_source()=='antigravity':return
         if source=='session' and observed<self.quota_observed:return
-        if source=='live':self._recent_live_quota=([dict(w) for w in windows],observed)
-        elif source=='session':
-            from quota_history import inherit_live_plan
-            windows=inherit_live_plan(windows,getattr(self,'_recent_live_quota',None),observed)
-        self.local_reset_evidence.observe(windows,observed,source,self.bubble.reset_snapshot)
-        if source=='live' and self.activity:
-            from week_cycle import context
-            cycle=context(windows,self.local_reset_evidence.state,observed,source)
-            self.activity.set_week_cycle(cycle)
-        self.bubble.reset_snapshot=self.local_reset_evidence.decorate(self.bubble.reset_snapshot)
+        agy_quota=any(w.get('source')=='antigravity' for w in windows)
+        if not agy_quota:
+            if source=='live':self._recent_live_quota=([dict(w) for w in windows],observed)
+            elif source=='session':
+                from quota_history import inherit_live_plan
+                windows=inherit_live_plan(windows,getattr(self,'_recent_live_quota',None),observed)
+            self.local_reset_evidence.observe(windows,observed,source,self.bubble.reset_snapshot)
+            if source=='live' and self.activity:
+                from week_cycle import context
+                cycle=context(windows,self.local_reset_evidence.state,observed,source)
+                self.activity.set_week_cycle(cycle)
+            self.bubble.reset_snapshot=self.local_reset_evidence.decorate(self.bubble.reset_snapshot)
         self.quota_windows=windows
         self.quota_observed=observed
         self.quota_source=source
@@ -658,7 +772,7 @@ class EnhancedPet(Pet):
             value=window.get('remaining')
             if value is not None and value<=15 and key not in self.low_notified:
                 self.low_notified.add(key)
-                self.notify('Codex 额度提醒',f"{window['name']}额度仅剩 {value:g}%")
+                self.notify('Antigravity 额度提醒' if agy_quota else 'Codex 额度提醒',f"{window['name']}额度仅剩 {value:g}%")
 
     def render_quota(self,caption=None):
         age=max(0,time.time()-self.quota_observed)
@@ -811,9 +925,10 @@ class EnhancedPet(Pet):
             self.stop_walk()
             item=next((v for v in self.variants if v['id']=='18'),self.idles[0])
             self.play(item,'variant')
-            title=clean_text(event.get('title','Codex 任务'),70)
-            self.say('Codex 任务完成啦！\n'+title,14000)
-            self.notify('Codex 任务已完成',title)
+            source_name='Antigravity' if event.get('source')=='antigravity' else 'Codex'
+            title=clean_text(event.get('title',f'{source_name} 任务'),70)
+            self.say(f'{source_name} 任务完成啦！\n'+title,14000)
+            self.notify(f'{source_name} 任务已完成',title)
             self.refresh_quota()
         elif kind=='monitor_error':
             self.last_activity={'state':'offline','text':event['text'],'active':0}
@@ -822,12 +937,13 @@ class EnhancedPet(Pet):
     def restore_status(self):
         event=self.last_activity
         labels={'idle':'待命','thinking':'思考中','working':'处理中','responding':'正在回复','waiting':'待操作','complete':'已完成','interrupted':'已中断','offline':'监听异常'}
-        self.bubble.heading='Codex · '+labels.get(event.get('state'),'处理中')
+        source_name='Antigravity' if event.get('source')=='antigravity' else 'Codex'
+        self.bubble.heading=f'{source_name} · '+labels.get(event.get('state'),'处理中')
         active=event.get('active',0)
         if active>1:self.bubble.heading+=f' · {active} 个任务'
-        text=event.get('display') or event.get('text','等待 Codex 新消息')
+        text=event.get('display') or event.get('text',f'等待 {source_name} 新消息')
         if not self.commentary and event.get('state') in ('working','responding'):
-            text='正在处理任务：'+event.get('title','Codex 对话')
+            text='正在处理任务：'+event.get('title',f'{source_name} 对话')
         self.bubble.set_activity_text(text)
         self.position_bubble()
 
@@ -1190,7 +1306,9 @@ def main():
     QTimer.singleShot(250,lambda:write_ready_receipt(pet,server))
     if not any(arg in sys.argv for arg in ('--preview','--smoke-test')):
         from codex_startup import ensure_watcher
+        from antigravity_startup import ensure_watcher as ensure_agy_watcher
         QTimer.singleShot(1600,ensure_watcher)
+        QTimer.singleShot(1800,ensure_agy_watcher)
     if '--settings' in sys.argv:pet.open_settings()
     if '--smoke-test' in sys.argv:
         if '--smoke-report' in sys.argv:pet.open_report()

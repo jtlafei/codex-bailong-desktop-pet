@@ -61,9 +61,13 @@ def update(db,files,stop=lambda:False,budget=.15):
                     saved['segment_checked']=True
                     db.execute('UPDATE rate_files SET state=? WHERE path=?',(json.dumps(saved,separators=(',',':')),key))
             if path.stat().st_size==offset:next_position=i+1;continue
-            collector=MetadataCollector(store);session=path.stem
+            from antigravity_adapter import is_antigravity_log,antigravity_session_id,conversation_id_from_log,parse_stamp,parse_usage
+            is_agy=is_antigravity_log(path)
+            collector=MetadataCollector(store);session=antigravity_session_id(conversation_id_from_log(path)) if is_agy else path.stem
+            agy_output_water=0
             if saved:
                 session=saved['session'];s=saved['stream']
+                agy_output_water=int(saved.get('agy_output_water',0) or 0)
                 for k in ('water','base'):
                     if s.get(k) is not None:s[k]=tuple(s[k])
                 collector.streams[(source,session)]=s
@@ -80,6 +84,26 @@ def update(db,files,stop=lambda:False,budget=.15):
                         if not line.endswith(b'\n'):stream.seek(start);break
                         offset=stream.tell();continue
                     offset=stream.tell();scanned+=len(line)
+                    if is_agy:
+                        if not any(k in line for k in (b'USER_INPUT',b'PLANNER_RESPONSE')):continue
+                        try:
+                            obj=json.loads(line);stamp=parse_stamp(obj)
+                            if not isinstance(obj,dict) or stamp is None:continue
+                            kind=obj.get('type')
+                            if kind=='USER_INPUT' and obj.get('source')=='USER_EXPLICIT':
+                                tid=f"step-{obj.get('step_index')}" if obj.get('step_index') is not None else str(stamp)
+                                collector.ingest(source,session,{'type':'turn_started','turn_id':tid},stamp)
+                            elif kind=='PLANNER_RESPONSE':
+                                parsed=parse_usage(obj)
+                                if parsed is not None:
+                                    agy_output_water+=parsed[3]
+                                    collector.ingest(source,session,{'type':'token_count','info':{'total_token_usage':{'output_tokens':agy_output_water,'reasoning_output_tokens':0}}},stamp)
+                                if not (obj.get('tool_calls') or []) and obj.get('status')=='DONE':
+                                    collector.ingest(source,session,{'type':'task_complete'},stamp)
+                                elif obj.get('status')=='ERROR':
+                                    collector.ingest(source,session,{'type':'turn_aborted'},stamp)
+                        except (ValueError,TypeError,AttributeError,OverflowError):errors+=1
+                        continue
                     if not any(k in line for k in (b'session_meta',b'token_count',b'task_',b'turn_')):continue
                     try:
                         obj=json.loads(line);payload=obj.get('payload');stamp=stamp_of(obj)
@@ -91,7 +115,7 @@ def update(db,files,stop=lambda:False,budget=.15):
                                                                                turn=None,base=None,continued=continued))
                         elif obj.get('type')=='event_msg':collector.ingest(source,session,payload,stamp)
                     except (ValueError,TypeError,AttributeError,OverflowError):errors+=1
-            saved=dict(session=session,segment_checked=True,stream=collector.streams.get((source,session),dict(water=None,turn=None,base=None)))
+            saved=dict(session=session,segment_checked=True,agy_output_water=agy_output_water,stream=collector.streams.get((source,session),dict(water=None,turn=None,base=None)))
             db.execute('INSERT OR REPLACE INTO rate_files VALUES(?,?,?)',(key,offset,json.dumps(saved,separators=(',',':'))))
             if offset<path.stat().st_size and not waiting_tail:pending=True;break
             next_position=i+1

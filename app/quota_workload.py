@@ -83,11 +83,12 @@ def profile(db,start,end,known_by=None):
         join='LEFT JOIN quota_speed_evidence e ON e.fingerprint=u.fingerprint AND e.known_at<=?'
         speed=f"COALESCE(NULLIF({speed},''),NULLIF(e.tier,''))"
         params.append(known_by)
+    session_filter=" AND (u.session IS NULL OR u.session NOT LIKE 'antigravity:%')" if 'session' in columns else ''
     rows=db.execute(f'''SELECT u.model,{speed} AS tier,w.effort,SUM(u.tokens),SUM(u.input_tokens),SUM(u.output_tokens),SUM(w.cached),
         MIN(CASE WHEN u.known=1 AND w.model=u.model AND w.tokens=u.tokens AND w.cached>=0 AND w.cached<=u.input_tokens
           AND u.input_tokens+u.output_tokens=u.tokens THEN 1 ELSE 0 END)
         FROM usage u LEFT JOIN quota_workload_events w ON w.fingerprint=u.fingerprint
-        {join} WHERE u.stamp>? AND u.stamp<=? GROUP BY 1,2,3''',(*params,start,end)).fetchall()
+        {join} WHERE u.stamp>? AND u.stamp<=?{session_filter} GROUP BY 1,2,3''',(*params,start,end)).fetchall()
     if not rows:return result
     complete=True;missing=set()
     for model,speed,effort,tokens,inputs,outputs,cached,known in rows:

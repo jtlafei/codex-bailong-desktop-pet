@@ -103,7 +103,91 @@ def repair_segment(db,path,key,limit,stop):
     db.execute('INSERT OR REPLACE INTO token_segment_repairs VALUES (?,?,?)',(key,offset,int(skipping)))
 
 
+def _scan_antigravity_file(index,db,path,stop):
+    from antigravity_adapter import (
+        antigravity_session_id,
+        conversation_id_from_log,
+        parse_stamp,
+        parse_usage,
+        usage_fingerprint as agy_usage_fingerprint,
+    )
+    key=str(path.resolve());size=path.stat().st_size
+    default_sid=antigravity_session_id(conversation_id_from_log(path))
+    row=db.execute('SELECT offset,highwater,session,model,turn,input_water,output_water FROM files WHERE path=?',(key,)).fetchone()
+    offset,previous,sid,model,turn,pi,po=row or (0,0,default_sid,UNKNOWN,'',0,0)
+    if size<offset:
+        offset,previous,sid,model,turn,pi,po=0,0,default_sid,UNKNOWN,'',0,0
+        index.format_known.pop(key,None)
+    if not index.format_known.get(key):
+        try:
+            with path.open('rb') as header:meta=json.loads(header.readline(4*1024*1024))
+            index.format_known[key]=isinstance(meta,dict) and meta.get('type') in ('USER_INPUT','PLANNER_RESPONSE','GENERIC','SYSTEM_MESSAGE','CHECKPOINT')
+        except (ValueError,UnicodeError):index.format_known[key]=False
+    if size==offset and row:
+        return index.format_known[key]
+    recognized=index.format_known.get(key,False)
+    sid=default_sid
+    with path.open('rb') as stream:
+        stream.seek(offset)
+        while not stop():
+            line=stream.readline(4*1024*1024)
+            from performance_metrics import METRICS
+            METRICS.add('token_bytes',bytes_read=len(line))
+            if not line:break
+            if not line.endswith(b'\n'):
+                if len(line)<4*1024*1024:break
+                while line and not line.endswith(b'\n') and not stop():line=stream.readline(4*1024*1024)
+                if not line.endswith(b'\n'):break
+                offset=stream.tell();continue
+            offset=stream.tell()
+            if not any(k in line for k in (b'USER_INPUT',b'PLANNER_RESPONSE')):continue
+            try:obj=json.loads(line)
+            except (ValueError,TypeError,UnicodeError):continue
+            if not isinstance(obj,dict):continue
+            kind=obj.get('type')
+            if kind in ('USER_INPUT','PLANNER_RESPONSE','GENERIC','SYSTEM_MESSAGE','CHECKPOINT'):recognized=True
+            stamp=parse_stamp(obj)
+            if stamp is None:continue
+            if kind=='USER_INPUT' and obj.get('source')=='USER_EXPLICIT':
+                step_index=obj.get('step_index')
+                turn=(f'step-{step_index}' if step_index is not None else str(obj.get('created_at','')))[:128]
+                text=message_text(obj.get('content'))
+                if text:
+                    digest=hashlib.sha256(text.strip().encode()).hexdigest()
+                    identity=json.dumps(['antigravity',sid,turn,'user',digest],separators=(',',':'))
+                    fp=hashlib.sha256(identity.encode()).hexdigest()
+                    db.execute('INSERT OR IGNORE INTO messages VALUES (?,?,?,?)',(fp,stamp,sid,'user'))
+                continue
+            if kind!='PLANNER_RESPONSE':continue
+            if not obj.get('tool_calls') and obj.get('status')=='DONE':
+                text=message_text(obj.get('content'))
+                if text:
+                    digest=hashlib.sha256(text.strip().encode()).hexdigest()
+                    identity=json.dumps(['antigravity',sid,turn or str(obj.get('step_index','')),'assistant',digest],separators=(',',':'))
+                    fp=hashlib.sha256(identity.encode()).hexdigest()
+                    db.execute('INSERT OR IGNORE INTO messages VALUES (?,?,?,?)',(fp,stamp,sid,'assistant'))
+            parsed=parse_usage(obj)
+            if parsed is None:continue
+            delta,di,cached,do,parsed_model=parsed
+            model=model_name(parsed_model) or model
+            previous+=delta;pi+=di;po+=do
+            fingerprint=agy_usage_fingerprint(sid,obj,delta,di,cached,do)
+            db.execute('''INSERT INTO usage (fingerprint,stamp,tokens,session,model,input_tokens,output_tokens,known) VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(fingerprint) DO UPDATE SET session=CASE WHEN usage.session='' THEN excluded.session ELSE usage.session END,
+                model=CASE WHEN usage.model=? THEN excluded.model ELSE usage.model END,
+                input_tokens=CASE WHEN usage.known=0 AND usage.tokens=excluded.tokens THEN excluded.input_tokens ELSE usage.input_tokens END,
+                output_tokens=CASE WHEN usage.known=0 AND usage.tokens=excluded.tokens THEN excluded.output_tokens ELSE usage.output_tokens END,
+                known=CASE WHEN usage.tokens=excluded.tokens THEN MAX(usage.known,excluded.known) ELSE usage.known END''',
+                (fingerprint,stamp,delta,sid,model,di,do,1,UNKNOWN))
+    db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?,?)',(key,offset,previous,sid,model,turn,pi,po))
+    index.format_known[key]=recognized
+    return recognized
+
+
 def scan_file(index,db,path,stop):
+    from antigravity_adapter import is_antigravity_log
+    if is_antigravity_log(path):
+        return _scan_antigravity_file(index,db,path,stop)
     key=str(path.resolve());size=path.stat().st_size
     row=db.execute('SELECT offset,highwater,session,model,turn,input_water,output_water FROM files WHERE path=?',(key,)).fetchone()
     offset,previous,sid,model,turn,pi,po=row or (0,0,path.stem,UNKNOWN,'',0,0)

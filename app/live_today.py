@@ -38,6 +38,15 @@ class LiveTodayTotal:
             self.events.setdefault(key,(stamp,total-previous))
             while len(self.events)>2048:self.events.popitem(last=False)
             self.revision+=1
+    def ingest_delta(self,fingerprint,stamp,delta,historical=False):
+        if historical or not fingerprint:return
+        if type(delta) is not int or not 0<delta<2**62:return
+        if not isinstance(stamp,(int,float)) or isinstance(stamp,bool) or not math.isfinite(stamp) or stamp>time.time()+5:return
+        with self.lock:
+            if fingerprint not in self.events:
+                self.events[fingerprint]=(stamp,delta)
+                while len(self.events)>2048:self.events.popitem(last=False)
+                self.revision+=1
     def reconcile(self,snapshot):
         if snapshot.get('unavailable') or not isinstance(snapshot.get('days'),dict) or type(snapshot.get('_usage_rowid')) is not int:return
         with self.lock:

@@ -69,6 +69,34 @@ class Changes(unittest.TestCase):
   hint.follow();self.assertTrue(hint.motion_side)
   body,outline=hint.outline();self.assertGreater(outline.boundingRect().width(),body.width())
 
+ def test_attached_minimal_quota_ball_anchors_to_character_lower_side_without_blocking_task_hint(self):
+  from PySide6.QtCore import QRectF
+  from PySide6.QtGui import QImage,QPainter
+  p=self.pet;p.tick.stop();p.show();p.apply_settings(dict(bubble=True,bubble_mode='minimal',panel_detached=False,commentary=True,sound=False,status_actions=False),save=False)
+  p.bubble.size_transition.complete();p.bubble.size_transition.release_landing();APP.processEvents()
+  image=QImage(256,256,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+  painter=QPainter(image);painter.fillRect(76,56,104,172,Qt.GlobalColor.white);painter.end()
+  p.current=dict(id='minimal-side-anchor');p._hit_image=image;p._materials_missing=False
+  p.press_feedback=0.;p.walk_direction=1;p.edge_dock._standing_bounds=None
+  p.on_activity(dict(kind='status',source='antigravity',session='antigravity:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',turn='t1',state='working',active=1,title='桌宠接入反重力',display='正在运行命令'))
+  area=p.screen().availableGeometry();canvas=QRectF(p.rect());scale=p.width()/256
+  center_pos=QPoint(area.center().x()-p.width()//2,area.center().y()-p.height()//2)
+  p.move(center_pos);p.position_bubble();APP.processEvents()
+  body=p.edge_dock.standing_bounds(canvas).translated(p.edge_dock.standing_offset(canvas)).intersected(canvas).toAlignedRect().translated(p.pos())
+  ball=p.bubble.geometry();hint=p._task_hint.geometry()
+  self.assertTrue(p.bubble.is_minimal());self.assertTrue(p._task_hint.isVisible())
+  self.assertGreater(ball.left(),body.right())
+  self.assertLessEqual(abs(ball.bottom()-body.bottom()),1)
+  self.assertFalse(ball.intersects(body));self.assertFalse(ball.intersects(hint))
+  self.assertLess(hint.bottom(),body.top())
+  # Near right edge, minimal quota ball flips cleanly to lower-left of the character.
+  p.move(area.right()-p.width()+1,center_pos.y());p.position_bubble();APP.processEvents()
+  body_r=p.edge_dock.standing_bounds(canvas).translated(p.edge_dock.standing_offset(canvas)).intersected(canvas).toAlignedRect().translated(p.pos())
+  ball_r=p.bubble.geometry();hint_r=p._task_hint.geometry()
+  self.assertTrue(area.contains(ball_r));self.assertLess(ball_r.right(),body_r.left())
+  self.assertLessEqual(abs(ball_r.bottom()-body_r.bottom()),1)
+  self.assertFalse(ball_r.intersects(body_r));self.assertFalse(ball_r.intersects(hint_r))
+
  def speaking_task(self):
   p=self.pet;p.apply_settings(dict(bubble_mode='auto',self_talk=True,talk_quiet=False,wandering=False,random_actions=False,status_actions=False),save=False)
   p.on_activity(dict(kind='status',session='speech-test',state='working',active=1,title='测试会话',display='正在编辑文件'))

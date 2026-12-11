@@ -29,7 +29,7 @@ class EdgeDock(QObject):
         super().__init__(pet);self.pet=pet;self.side=None;self.amount=0.;self.temporary=False;self.drop_latched=False
         self.animation=QVariantAnimation(self);self.animation.setDuration(240)
         self.target_amount=0.
-        self._measured_item=None;self._frame_bounds=OrderedDict()
+        self._measured_item=None;self._frame_bounds=OrderedDict();self._standing_bounds=None
         self.animation.setEasingCurve(QEasingCurve.Type.OutCubic);self.animation.valueChanged.connect(self._advance)
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self._hover_check)
     @property
@@ -119,6 +119,29 @@ class EdgeDock(QObject):
         x0,y0,x1,y1=bounds;target=p.frame_target(canvas)
         return QRectF(target.left()+x0*target.width(),target.top()+y0*target.height(),
                       (x1-x0)*target.width(),(y1-y0)*target.height())
+    def standing_bounds(self,canvas):
+        """Return a stable standing silhouette rect so attached minimal badges do not jitter per frame."""
+        p=self.pet
+        if p._materials_missing or not p.current or p._hit_image is None or p._hit_image.isNull():return QRectF()
+        idle=p.manifest.get('idle') if isinstance(getattr(p,'manifest',None),dict) else None
+        player=getattr(p,'player',None)
+        if p.current is idle and player and player.path:
+            key=('idle',player.path,canvas.width(),canvas.height())
+        elif self._standing_bounds and self._standing_bounds[0][0]=='idle' and idle and self._standing_bounds[0][2:]==(canvas.width(),canvas.height()) and p.mode!='idle':
+            bounds=QRectF(self._standing_bounds[1])
+            if p.walk_direction<0:
+                bounds=QRectF(canvas.right()-(bounds.right()-canvas.left()),bounds.top(),bounds.width(),bounds.height())
+            return bounds
+        else:
+            key=('frame',id(p.current),p._hit_image.cacheKey(),canvas.width(),canvas.height())
+        if self._standing_bounds and self._standing_bounds[0]==key:
+            bounds=QRectF(self._standing_bounds[1])
+        else:
+            bounds=self.frame_bounds(canvas)
+            if not bounds.isEmpty():self._standing_bounds=(key,QRectF(bounds))
+        if not bounds.isEmpty() and p.walk_direction<0:
+            bounds=QRectF(canvas.right()-(bounds.right()-canvas.left()),bounds.top(),bounds.width(),bounds.height())
+        return bounds
     def standing_offset(self,canvas):
         p=self.pet;screen=p.screen()
         if screen is None:return QPointF()

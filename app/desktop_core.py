@@ -15,8 +15,9 @@ DEFAULTS=dict(schema=2,ui_animation_mode='quality',theme='bailong',theme_accent=
     random_interval=25.0,move_speed=55.0,move_range=1.0,wander_range_revision=1,wander_horizontal_only=True,wander_home=None,wander_mode='edge',wander_side='auto',wander_zone=[.50,.18,.99,.99],drag_physics=True,edge_docking=True,
     on_top=True,window_layer='top',codex_focus_only=False,card_scale=1.0,link_surface_scale=False,
     video_fullscreen_yield=True,fullscreen_yield_mode='video',no_move=False,mouse_through=False,wandering=True,random_actions=True,
-    commentary=True,sound=True,bubble=True,task_hint_visible=True,quota_visible=True,quota_decline_threshold=10.,quota_increase_threshold=15.,self_talk=False,character_visible=True,card_anchor=None,panel_detached=False,codex_exit=False,
+    commentary=True,sound=True,bubble=True,task_hint_visible=True,quota_visible=True,quota_decline_threshold=10.,quota_increase_threshold=15.,self_talk=False,character_visible=True,card_anchor=None,panel_detached=False,codex_exit=False,antigravity_exit=False,
     status_actions=True,status_action_interval=12.,status_response_revision=2,update_checks=True,token_chart_range='all',bubble_mode='auto',
+    activity_source='codex',quota_source='auto',
     capsule_action='chatgpt',capsule_website='',talk_min=30.0,talk_max=90.0,talk_quiet=True,
     talk_lines=['忙完记得休息一下。','我在这里陪着你。','今天也一起把小事做好吧。'],
     facing=1,character='builtin',character_preferences={},chat_follow=False)
@@ -95,6 +96,8 @@ def normalized(raw):
     # Keep the pre-mode key as a compatibility mirror for older diagnostics.
     out['video_fullscreen_yield']=out['fullscreen_yield_mode']=='video'
     if out['bubble_mode'] not in ('auto','mini','minimal'):out['bubble_mode']='auto'
+    if out.get('activity_source') not in ('codex','both','antigravity'):out['activity_source']='codex'
+    if out.get('quota_source') not in ('auto','codex','antigravity'):out['quota_source']='auto'
     from quick_actions import action_info
     out['capsule_action']=action_info(out['capsule_action'])[0]
     out['capsule_website']=str(out['capsule_website'] or '')[:2048]
