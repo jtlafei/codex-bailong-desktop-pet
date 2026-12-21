@@ -1400,10 +1400,13 @@ class CompactBubble(Bubble):
         if docked and edge and self.is_minimal() and (edge.active or edge.amount>0):
             return edge.card_geometry(size,edge.target_amount if self.size_transition.preparing else None)
         return self.attached_geometry(owner,size)
-    def _attached_body(self,owner):
+    def _attached_body(self,owner,for_minimal=False):
         edge=getattr(owner,'edge_dock',None)
         canvas=QRectF(owner.rect())
-        bounds=edge.standing_bounds(canvas) if edge and hasattr(edge,'standing_bounds') else (edge.frame_bounds(canvas) if edge else QRectF())
+        if for_minimal and edge and hasattr(edge,'action_attached_bounds'):
+            bounds=edge.action_attached_bounds(canvas)
+        else:
+            bounds=edge.standing_bounds(canvas) if edge and hasattr(edge,'standing_bounds') else (edge.frame_bounds(canvas) if edge else QRectF())
         if not bounds.isEmpty():
             offset=edge.standing_offset(canvas) if edge else QPointF()
             return bounds.translated(offset).intersected(canvas).toAlignedRect().translated(owner.pos())
@@ -1424,10 +1427,11 @@ class CompactBubble(Bubble):
             if report_open and self.expanded:placement=getattr(self,'_normal_placement_height',placement)
             if body.top()-placement-8<area.top():y=body.bottom()+1+8
             if self.panel_page=='status' and self.is_minimal():
+                min_body=self._attached_body(owner,for_minimal=True)
                 gap=6
-                right=body.right()+1+gap;left=body.left()-gap-size.width()
+                right=min_body.right()+1+gap;left=min_body.left()-gap-size.width()
                 x=right if right+size.width()<=area.right()+1 else left
-                y=body.bottom()+1-size.height()
+                y=min_body.bottom()+1-size.height()
             elif self.panel_page=='settings':
                 right=body.right()+1+8;left=body.left()-size.width()-8
                 if right+size.width()<=area.right()+1:x,y=right,body.top()

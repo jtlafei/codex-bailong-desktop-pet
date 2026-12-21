@@ -64,10 +64,22 @@ class PreparedSegment:
     def close(self):
         self.stop.set();STATS.add('asynchronous_cancels')
 
+def _frame_dims(size):
+    if isinstance(size,(tuple,list)):return int(size[0]),int(size[1])
+    size=int(size);return size,size
+
+def _scaled_dims(src_size,size):
+    w,h=src_size
+    if isinstance(size,(tuple,list)):return int(size[0]),int(size[1])
+    height=max(1,int(size))
+    if w<=0 or h<=0 or w==h:return height,height
+    return max(1,round(height*w/h)),height
+
 class StreamPlayer:
     def __init__(self):
         self.stop=threading.Event();self.thread=None;self.frames=queue.Queue(6)
         self.first=OrderedDict();self.deadline=0;self.ended=False;self.error=None;self.path=None
+        self.frame_dims=None
         self.frame_index=0;self.playhead=0.;self.frame_start=0.;self.next_time=0.;self.last_clock=0.
         self.loop_cache=DecodedLoopCache();self.cache_loop=False
         self._cache_condition=threading.Condition()
@@ -99,7 +111,8 @@ class StreamPlayer:
             return self._cache_worker
     @staticmethod
     def pixmap(raw,size):
-        return QPixmap.fromImage(QImage(raw,size,size,size*4,QImage.Format.Format_RGBA8888).copy())
+        w,h=_frame_dims(size)
+        return QPixmap.fromImage(QImage(raw,w,h,w*4,QImage.Format.Format_RGBA8888).copy())
     @staticmethod
     def cache_key(path,size,start_frame=0,end_frame=None):
         path=Path(path);return (str(path),size,path.stat().st_mtime_ns,start_frame,end_frame)
@@ -107,16 +120,16 @@ class StreamPlayer:
     def adopt(self,prepared,continuous=False):
         if not prepared.ready.is_set() or prepared.error or prepared.first is None:raise ValueError('收尾素材尚未准备好')
         lateness=max(0.,self.playhead-self.next_time) if continuous and self.ended else 0.
-        self.close();self.path=prepared.path;self.size=prepared.size;self.duration=(prepared.end-prepared.start+1)/24
+        self.close();self.path=prepared.path;self.size=prepared.size;self.frame_dims=_frame_dims(prepared.size);self.duration=(prepared.end-prepared.start+1)/24
         self.stop=prepared.stop;self.frames=prepared.frames;self.thread=prepared.thread;self.ended=False;self.error=None;self.cache_loop=False
         self.range_start=prepared.start;self.range_end=prepared.end
         raw,delay,index=prepared.first;self.frame_index=index;self.playhead=min(lateness,delay*.9);self.frame_start=0.;self.next_time=delay
         self.last_clock=time.perf_counter();self.deadline=self.last_clock+delay-self.playhead
-        return self.pixmap(raw,self.size)
+        return self.pixmap(raw,self.frame_dims)
 
     def start(self,path,size,duration=4,start_frame=0,first_fraction=0.,cache_loop=False,end_frame=None,seed=None,cached_frames=None):
         self.close();self.path=Path(path);self.stop=threading.Event();self.frames=queue.Queue(6)
-        self.size=size;self.duration=duration;self.ended=False;self.error=None
+        self.size=size;self.frame_dims=_frame_dims(size);self.duration=duration;self.ended=False;self.error=None
         if start_frame<0 or end_frame is not None and end_frame<start_frame:raise ValueError('动画帧范围无效')
         self.range_start=start_frame;self.range_end=end_frame
         self.cache_loop=cache_loop;loop_key=self.cache_key(path,size,start_frame,end_frame)
@@ -124,24 +137,29 @@ class StreamPlayer:
         key=loop_key+(start_frame,)
         if key not in self.first:
             if cached is not None:
-                packed,delay,_=cached[0];self.first[key]=(zlib.decompress(packed),delay)
+                packed,delay,_=cached[0];self.first[key]=(zlib.decompress(packed),delay,_frame_dims(size))
             elif seed is not None:
                 # The tiny prepared first frame survives full-loop eviction;
                 # reopening/late seeking is then confined to the worker.
-                self.first[key]=(zlib.decompress(seed[0]),seed[1])
+                self.first[key]=(zlib.decompress(seed[0]),seed[1],seed[2] if len(seed)>2 else _frame_dims(size))
             else:
                 opened(Path(path))
                 with Image.open(path) as src:
                     count=getattr(src,'n_frames',1)
                     if start_frame>=count or end_frame is not None and end_frame>=count:raise ValueError('动画帧范围超出素材')
                     src.seek(start_frame);src.load()
-                    im=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS)
+                    dims=_scaled_dims(src.size,size)
+                    im=src.convert('RGBA').resize(dims,Image.Resampling.LANCZOS)
                     STATS.add('decoded_frames')
                     delay=float(src.info.get('duration',duration*1000/max(1,count)))/1000
-                    self.first[key]=(im.tobytes(),max(.015,delay))
+                    self.first[key]=(im.tobytes(),max(.015,delay),dims)
             while len(self.first)>20:self.first.popitem(last=False)
         self.first.move_to_end(key)
-        raw,first_delay=self.first[key];first=self.pixmap(raw,size)
+        entry=self.first[key]
+        raw,first_delay=entry[0],entry[1]
+        dims=entry[2] if len(entry)>2 else _frame_dims(size)
+        self.frame_dims=dims
+        first=self.pixmap(raw,dims)
         first_fraction=max(0,min(.999,first_fraction))
         self.frame_index=start_frame;self.playhead=0.;self.frame_start=-first_delay*first_fraction
         self.next_time=first_delay*(1-first_fraction)
@@ -169,11 +187,12 @@ class StreamPlayer:
                     opened(Path(path))
                     with Image.open(path) as src:
                         count=getattr(src,'n_frames',1)
+                        target_dims=_scaled_dims(src.size,size)
                         for i in range(start_frame+1,min(count,end_frame+1 if end_frame is not None else count)):
                             if stop.is_set():return
                             src.seek(i)
                             STATS.add('decoded_frames')
-                            raw=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS).tobytes()
+                            raw=src.convert('RGBA').resize(target_dims,Image.Resampling.LANCZOS).tobytes()
                             delay=max(.015,float(src.info.get('duration',duration*1000/max(1,count)))/1000)
                             if collect:
                                 packed=zlib.compress(raw,1);packed_size+=len(packed)
@@ -199,7 +218,8 @@ class StreamPlayer:
                 self.ended=True;self.error=index;ended=True;break
             self.frame_start=self.next_time;self.next_time+=delay;self.frame_index=index;latest=raw
         self.deadline=now+max(0,self.next_time-self.playhead)/speed
-        return (self.pixmap(latest,self.size) if latest is not None else None),ended
+        dims=self.frame_dims or _frame_dims(self.size)
+        return (self.pixmap(latest,dims) if latest is not None else None),ended
     def resize(self,size):
         """Reopen at the current source frame, preserving its remaining time."""
         if self.path is None or size==self.size:return None

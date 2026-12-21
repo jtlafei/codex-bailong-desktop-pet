@@ -265,6 +265,11 @@ class SettingsDialog(QDialog):
         self.check(behavior,'edge_docking','允许贴边')
         self.check(behavior,'no_move','锁定人物位置')
         self.check(behavior,'drag_physics','松手后惯性滑行')
+        self.section(behavior,'趣味互动',None)
+        self.check(behavior,'fun_interactions','开启趣味互动')
+        self.check(behavior,'pet_head_pat','鼠标摸头互动')
+        self.check(behavior,'pet_window_quip','前台窗口轻量吐槽')
+        self.check(behavior,'pet_file_peek','偷看桌面新文件（只读）')
         self.section(behavior,'动画与音效',None)
         self.check(behavior,'random_actions','自动随机动作')
         self.number(behavior,'random_interval','随机动作间隔',3,600,1,suffix=' 秒')
@@ -732,6 +737,10 @@ class SettingsDialog(QDialog):
             if 'edge_docking' in self.fields:self.fields['edge_docking'].setEnabled(not locked and not getattr(self.pet,'_materials_missing',False) and self.pet.settings.get('character_visible',True))
             for key in ('wander_horizontal_only','move_speed','move_range','wander_mode','wander_side','wander_zone'):self.fields[key].setEnabled(walking)
             self.roaming_button.setEnabled(walking)
+        if 'fun_interactions' in self.fields:
+            fun_on=self.fields['fun_interactions'].isChecked()
+            for key in ('pet_head_pat','pet_window_quip','pet_file_peek'):
+                if key in self.fields:self.fields[key].setEnabled(fun_on)
         if 'status_actions' in self.fields:self.fields['status_action_interval'].setEnabled(self.fields['status_actions'].isChecked())
         if 'self_talk' in self.fields:
             talking=self.fields['self_talk'].isChecked()

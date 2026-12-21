@@ -79,9 +79,9 @@ def checked_path(root,name):
 
 def all_items(manifest):
     result=[manifest['idle']]+manifest.get('additionalIdleAnimations',[])+manifest.get('variants',[])
-    for key in ('dragAnimation','landingAnimation','quotaAnimation'):
-        if manifest.get(key):result.append(manifest[key])
-    for group in ('clickAnimations','moveAnimations','turnAnimations','workAnimations'):
+    for key in ('dragAnimation','landingAnimation','quotaAnimation','peekAnimation','inspectAnimation','discoverAnimation','inspectReactionAnimation','petHeadAnimation','shyHideAnimation'):
+        if isinstance(manifest.get(key),dict):result.append(manifest[key])
+    for group in ('clickAnimations','moveAnimations','turnAnimations','workAnimations','peekAnimations','inspectAnimations','discoverAnimations','inspectMoveAnimations','inspectReactionAnimations','petHeadAnimations','shyHideAnimations','petTeaseAnimations'):
         result.extend(v for v in manifest.get(group,[]) if isinstance(v,dict))
     unique={str(v.get('playbackFile') or v.get('file')):v for v in result}
     return list(unique.values())

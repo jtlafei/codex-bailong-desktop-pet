@@ -25,9 +25,15 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(PRESETS['orange_lady']['name'],'橙毛大小姐')
         self.assertEqual(PRESETS['big_fish']['name'],'大肥鱼')
         self.assertEqual(PRESETS['gemini']['name'],'Gemini酱')
+        self.assertEqual(PRESETS['huangmao']['name'],'黄毛该溜子')
+        self.assertEqual(PRESETS['douxiaomei']['name'],'豆小妹')
+        self.assertEqual(PRESETS['chuunibyou']['name'],'中二少女')
         from theme_catalog import CHARACTER_THEMES
         self.assertEqual(CHARACTER_THEMES['Gemini酱'],'gemini')
         self.assertEqual(CHARACTER_THEMES['北美大豆包'],'gemini')
+        self.assertEqual(CHARACTER_THEMES['黄毛该溜子'],'huangmao')
+        self.assertEqual(CHARACTER_THEMES['豆小妹'],'douxiaomei')
+        self.assertEqual(CHARACTER_THEMES['中二少女'],'chuunibyou')
         for key in PRESETS:
             p=values(key)
             self.assertGreaterEqual(contrast(p['ink'],p['surface']),4.5,key)

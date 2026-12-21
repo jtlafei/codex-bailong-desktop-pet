@@ -303,7 +303,8 @@ class CodexTaskHint(HintBubble):
 
     def follow(self):
         pet=self.pet
-        if not self.message or not pet.isVisible():
+        game_hide=getattr(getattr(pet,'interactions',None),'game_hide',None)
+        if not self.message or not pet.isVisible() or (game_hide and game_hide.active):
             if self.isVisible():self.dismiss(immediate=True)
             self._placement=None;return
         from public_status import bubble_position
@@ -311,11 +312,12 @@ class CodexTaskHint(HintBubble):
         screen=pet.screen() or QApplication.primaryScreen();area=screen.availableGeometry()
         canvas=QRectF(pet.rect());card=pet.bubble.frameGeometry() if pet.bubble.isVisible() else QRect()
         dock=pet.edge_dock
+        mirrored=pet.is_mirrored() if hasattr(pet,'is_mirrored') else getattr(pet,'walk_direction',1)<0
         key=(self.message,pet.frameGeometry().getRect(),card.getRect(),area.getRect(),revision(),
-             pet.settings['window_layer'],pet._video_yielded,dock.side,dock.amount,id(pet.current),pet.walk_direction)
+             pet.settings['window_layer'],pet._video_yielded,dock.side,dock.amount,id(pet.current),mirrored)
         if key==self._placement and self.isVisible():return
         self._placement=key
-        bounds=dock.frame_bounds(canvas)
+        bounds=dock.action_bounds(canvas) if hasattr(dock,'action_bounds') else dock.frame_bounds(canvas)
         anchor=pet.frame_transform(canvas).mapRect(bounds).intersected(canvas).toAlignedRect().translated(pet.pos())
         if anchor.isEmpty():self.dismiss(immediate=True);return
         self.title,self.subtitle=self.message
@@ -323,6 +325,9 @@ class CodexTaskHint(HintBubble):
         target=bubble_position(card if not card.isEmpty() else anchor,anchor,size,area,near_anchor=True)
         if target.intersects(anchor):self.dismiss(immediate=True);return
         self.present(*self.message,anchor,screen,owner=pet,geometry=target,initial_level=1.)
+        interactions=getattr(pet,'interactions',None)
+        if interactions is not None and interactions._hint is not None and interactions._hint.isVisible():
+            interactions._hint.follow()
 
 
 def detail_size(host,height):

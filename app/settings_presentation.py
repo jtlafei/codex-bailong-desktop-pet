@@ -56,7 +56,7 @@ class CompactThemeDot(ThemeDot):
 class SettingsThemeChoices(ThemeChoices):
     def __init__(self,parent=None):
         QWidget.__init__(self,parent);self.index=0;self.custom_colors=None;self.buttons=[]
-        columns=6;visible=[key for key in ORDER if key!='custom']
+        columns=7;visible=[key for key in ORDER if key!='custom']
         rows=max(1,(len(visible)+columns-1)//columns)
         self.setFixedHeight(rows*27+(rows-1)*2)
         grid=QGridLayout(self);grid.setContentsMargins(0,0,0,0);grid.setHorizontalSpacing(4);grid.setVerticalSpacing(2)

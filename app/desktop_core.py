@@ -15,6 +15,7 @@ DEFAULTS=dict(schema=2,ui_animation_mode='quality',theme='bailong',theme_accent=
     random_interval=25.0,move_speed=55.0,move_range=1.0,wander_range_revision=1,wander_horizontal_only=True,wander_home=None,wander_mode='edge',wander_side='auto',wander_zone=[.50,.18,.99,.99],drag_physics=True,edge_docking=True,
     on_top=True,window_layer='top',codex_focus_only=False,card_scale=1.0,link_surface_scale=False,
     video_fullscreen_yield=True,fullscreen_yield_mode='video',no_move=False,mouse_through=False,wandering=True,random_actions=True,
+    fun_interactions=True,pet_head_pat=True,pet_window_quip=True,pet_file_peek=True,
     commentary=True,sound=True,bubble=True,task_hint_visible=True,system_notifications=False,quota_visible=True,quota_decline_threshold=10.,quota_increase_threshold=15.,self_talk=False,character_visible=True,card_anchor=None,panel_detached=False,codex_exit=False,antigravity_exit=False,
     status_actions=True,status_action_interval=12.,status_response_revision=2,update_checks=True,token_chart_range='all',bubble_mode='auto',
     activity_source='codex',quota_source='auto',
@@ -126,7 +127,7 @@ def surface_settings(current,changes):
         for key in keys:result[key]=round(old[key]*ratio,6)
     return result
 
-PRIORITY={'idle':0,'turn':1,'walk':1,'variant':2,'reaction':2,'click':5,'quota':5,'task':7,'landing':8,'throw':9,'drag':10}
+PRIORITY={'idle':0,'turn':1,'walk':1,'variant':2,'reaction':2,'interact':4,'click':5,'quota':5,'task':7,'landing':8,'throw':9,'drag':10}
 class ActionGate:
     def __init__(self):self.state='idle';self.pending=None
     def request(self,state,item=None,force=False):

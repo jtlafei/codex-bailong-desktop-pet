@@ -65,11 +65,15 @@ def keep_window_in_work_area(hwnd,api=None,*,logical_size=None,qt_ratio=None):
             dpi=api.GetDpiForWindow(hwnd)
             # Wait for Qt and Windows to agree about the new scale before resizing.
             if dpi and abs(qt_ratio-dpi/96)<.01:
-                pixels=max(1,int(logical_size*qt_ratio+.5))
-                if abs(width-pixels)>1 or abs(height-pixels)>1:
-                    x+=(width-pixels)//2
-                    y=rect.bottom-pixels
-                    width=height=pixels
+                if isinstance(logical_size,(tuple,list)):
+                    target_w=max(1,int(logical_size[0]*qt_ratio+.5))
+                    target_h=max(1,int(logical_size[1]*qt_ratio+.5))
+                else:
+                    target_w=target_h=max(1,int(logical_size*qt_ratio+.5))
+                if abs(width-target_w)>1 or abs(height-target_h)>1:
+                    x+=(width-target_w)//2
+                    y=rect.bottom-target_h
+                    width,height=target_w,target_h
                     resize=True
         x=max(work.left,min(x,work.right-width))
         y=max(work.top,min(y,work.bottom-height))

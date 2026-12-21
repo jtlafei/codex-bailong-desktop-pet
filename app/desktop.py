@@ -11,7 +11,7 @@ import time
 import threading
 from collections import deque
 from pathlib import Path
-from PySide6.QtCore import Qt,QTimer,QPoint,QPointF,QRect,QRectF,QUrl,QEvent,Signal
+from PySide6.QtCore import Qt,QTimer,QPoint,QPointF,QRect,QRectF,QSize,QUrl,QEvent,Signal
 from PySide6.QtGui import QPainter,QCursor,QDesktopServices,QTransform
 from PySide6.QtWidgets import QApplication,QSystemTrayIcon,QFileDialog,QMessageBox
 from enhanced import EnhancedPet,STATE_DIR,CONFIG
@@ -108,8 +108,11 @@ class DesktopPet(EnhancedPet):
         set_motion_mode(self.settings['ui_animation_mode']);settle_motion()
         self._theme_preview=None;self._theme_preview_pending=False
         self._surface_preview=None;self._preview_character_rect=None
+        self._wide_base_rect=None;self._wide_canvas_meta=None
         from edge_dock import EdgeDock
         self.edge_dock=EdgeDock(self)
+        from pet_interactions import FunInteractions
+        self.interactions=FunInteractions(self)
         from surface_policy import SurfacePolicy
         self.surface_policy=SurfacePolicy(self)
         self.bubble.size_transition.animation.finished.connect(self._flush_theme_preview)
@@ -233,10 +236,65 @@ class DesktopPet(EnhancedPet):
                 return False
             raise
         self.frames=[frame];self._hit_image=frame.toImage();self.current=item;self.mode=mode;self.index=0
+        surface_changed=self.sync_canvas_surface(frame,item)
         self.started=time.monotonic();self.transition=None;self.update_frame()
-        if self._task_hint:self._task_hint.follow()
+        if self.enhanced_ready and getattr(self,'_visibility_ready',False) and (surface_changed or (self.bubble.isVisible() and self.bubble.is_minimal())):
+            self.position_bubble()
+        elif self._task_hint:self._task_hint.follow()
         self.schedule_animation()
         return True
+
+    def base_surface_size(self,scale=None):
+        if scale is None:
+            source=getattr(self,'_surface_preview',None) or getattr(self,'settings',None) or {}
+            scale=source.get('scale',1)
+        return round(256*scale)
+
+    def base_surface_rect(self):
+        base=getattr(self,'_wide_base_rect',None)
+        return QRect(base) if base is not None else QRect(self.geometry())
+
+    def restore_square_surface(self):
+        base=getattr(self,'_wide_base_rect',None)
+        if base is None:return False
+        size=self.base_surface_size()
+        self._wide_base_rect=None;self._wide_canvas_meta=None
+        if self.width()!=size or self.height()!=size:self.setFixedSize(size,size)
+        restored=self.constrained_position(base.topLeft())
+        if self.pos()!=restored:self.move(restored)
+        if self.dragging:self.origin=self.pos();self.press_pos=QCursor.pos()
+        return True
+
+    def _apply_wide_geometry(self,base,aspect,left_ratio):
+        size=base.height()
+        wide_w=max(size,round(size*aspect))
+        left_ratio=max(0.,min(aspect-1.,float(left_ratio)))
+        effective_left=(aspect-1.)-left_ratio if self.is_mirrored() else left_ratio
+        target_pos=QPoint(base.x()-round(size*effective_left),base.y())
+        target_size=QSize(wide_w,size)
+        screen=QApplication.screenAt(base.center()) or self.screen() or QApplication.primaryScreen()
+        clamped=clamp_position(target_pos,target_size,screen.availableGeometry()) if screen else target_pos
+        changed=self.width()!=wide_w or self.height()!=size or self.pos()!=clamped
+        if self.width()!=wide_w or self.height()!=size:self.setFixedSize(wide_w,size)
+        if self.pos()!=clamped:self.move(clamped)
+        return changed
+
+    def sync_canvas_surface(self,frame,item):
+        aspect=(frame.width()/max(1,frame.height())) if frame is not None and not frame.isNull() else 1.
+        edge_active=bool(getattr(self,'edge_dock',None) and self.edge_dock.active)
+        game_hide_active=bool(getattr(self,'interactions',None) and self.interactions.game_hide.active)
+        if aspect>1.02 and not edge_active and not game_hide_active:
+            size=self.base_surface_size()
+            if getattr(self,'_wide_base_rect',None) is None:
+                self._wide_base_rect=QRect(self.x(),self.y(),size,size)
+            elif self._wide_base_rect.height()!=size:
+                anchor=self._wide_base_rect
+                self._wide_base_rect=QRect(round(anchor.x()+(anchor.width()-size)/2),anchor.bottom()+1-size,size,size)
+            raw_left=item.get('canvasLeftRatio') if isinstance(item,dict) else None
+            left_ratio=(aspect-1.)/2. if raw_left is None else float(raw_left)
+            self._wide_canvas_meta=(aspect,left_ratio)
+            return self._apply_wide_geometry(self._wide_base_rect,aspect,left_ratio)
+        return self.restore_square_surface()
 
     def idle(self):
         self.gate.state='idle'
@@ -307,6 +365,8 @@ class DesktopPet(EnhancedPet):
                 if self.enhanced_ready:self.say('这段素材读取失败，已回到待机。',5000)
             if self.mode in ('drag','throw') or (self.mode=='walk' and self.walking):
                 mode=self.mode;self.gate.state=mode;self.play(self.current,mode);return
+            if self.mode=='interact' and getattr(self,'interactions',None) and self.interactions.game_hide.active and self.interactions.game_hide.phase in ('peeking','summon_ready'):
+                self.gate.state='interact';self.play(self.current,'interact');return
             previous=self.mode;self.gate.finish();now=time.monotonic()
             if previous!='idle':
                 dedicated=previous=='reaction' and str(self.current.get('id','')).startswith('work')
@@ -325,7 +385,7 @@ class DesktopPet(EnhancedPet):
             self.idle()
 
     def status_animation_allowed(self):
-        return self.isVisible() and not (getattr(self,'edge_dock',None) and self.edge_dock.active) and self.settings.get('status_actions',True) and not (self.dragging or self.throwing or self.walking or self.locomotion.active)
+        return self.isVisible() and not (getattr(self,'edge_dock',None) and self.edge_dock.active) and not (getattr(self,'interactions',None) and self.interactions.game_hide.active) and self.settings.get('status_actions',True) and not (self.dragging or self.throwing or self.walking or self.locomotion.active)
 
     def play_status_reaction(self,now):
         if self.gate.state!='idle' or not self.status_animation_allowed() or not self.player or not self.player.ended:return False
@@ -362,7 +422,7 @@ class DesktopPet(EnhancedPet):
         return True
 
     def autonomous_boundary(self,now):
-        if not self.isVisible() or self.dragging or self.throwing or self.walking or (getattr(self,'edge_dock',None) and self.edge_dock.active):return False
+        if not self.isVisible() or self.dragging or self.throwing or self.walking or (getattr(self,'edge_dock',None) and self.edge_dock.active) or (getattr(self,'interactions',None) and (self.interactions.game_hide.active or self.interactions.is_inspect_walk_active())):return False
         if now<max(self.next_chain,self.buffer_until,self.status_hold):return False
         if self.settings.get('status_actions',True) and (self.reactions.busy(now) or self.bubble.status_indicator.is_busy()):return False
         route_pending=self.roaming.pending_start or self.roaming.paused_until is not None or bool(self.roaming.queue)
@@ -384,6 +444,18 @@ class DesktopPet(EnhancedPet):
         if selected=='variant' and self.variants:self.choose(random.choice(self.variants));return True
         return False
 
+    def is_mirrored(self):
+        interactions=getattr(self,'interactions',None)
+        if interactions is not None:
+            override=interactions.game_hide.mirror_override()
+            if override is not None:return bool(override)
+        if getattr(self,'walk_direction',1)>=0:return False
+        current=getattr(self,'current',None)
+        if isinstance(current,dict) and current.get('noMirror'):return False
+        manifest=getattr(self,'manifest',None)
+        if isinstance(manifest,dict) and manifest.get('noMirror') and getattr(self,'mode','')!='walk':return False
+        return True
+
     def frame_transform(self,canvas):
         transform=QTransform()
         elapsed=time.monotonic()-self.press_feedback if self.press_feedback else 99
@@ -391,9 +463,13 @@ class DesktopPet(EnhancedPet):
             squash=math.sin(elapsed/.5*math.pi*2)*.075*math.exp(-elapsed*5)
             transform.translate(canvas.center().x(),canvas.bottom())
             transform.scale(1+squash,1-squash);transform.translate(-canvas.center().x(),-canvas.bottom())
-        if getattr(self,'walk_direction',1)<0:
+        if self.is_mirrored():
             transform.translate(canvas.x()*2+canvas.width(),0);transform.scale(-1,1)
-        if getattr(self,'edge_dock',None):transform=transform*self.edge_dock.transform(canvas)
+        game_hide=getattr(self,'interactions',None) and self.interactions.game_hide
+        if game_hide and (game_hide.active or game_hide.amount>0):
+            transform=transform*game_hide.transform(canvas)
+        elif getattr(self,'edge_dock',None):
+            transform=transform*self.edge_dock.transform(canvas)
         return transform
 
     def draw_frame(self,painter,canvas):
@@ -417,6 +493,7 @@ class DesktopPet(EnhancedPet):
 
     def alpha_hit(self,x,y):
         if self.settings.get('mouse_through'):return False
+        if getattr(self,'interactions',None) and self.interactions.game_hide.should_pass_through():return False
         if not self.frames or not self.current:return False
         if not (0<=x<self.width() and 0<=y<self.height()):return False
         canvas=QRectF(self.rect());inverse,valid=self.frame_transform(canvas).inverted()
@@ -520,6 +597,7 @@ class DesktopPet(EnhancedPet):
         if self._materials_missing or not self.settings.get('character_visible',True):return
         if self.settings.get('status_actions',True) and (self.reactions.busy(time.monotonic()) or self.bubble.status_indicator.is_busy()):return
         if getattr(self,'edge_dock',None) and self.edge_dock.active:return
+        if getattr(self,'interactions',None) and self.interactions.game_hide.active:return
         if self.settings_dialog and self.settings_dialog.isVisible():return
         resuming=self.roaming.paused_until is not None or self.roaming.pending_start
         if ((self.bubble.underMouse() or self.underMouse()) and not resuming) or QApplication.mouseButtons():return
@@ -569,18 +647,22 @@ class DesktopPet(EnhancedPet):
             if done:self.throwing=False;self.gate.state='idle';self.play(self.manifest.get('landingAnimation') or self.idles[0],'landing');self.remember_wander_home();self.save_settings()
             return
         if self.walking and self.walk_target and not self.dragging:
+            inspect_walk=bool(getattr(self,'interactions',None) and self.interactions.is_inspect_walk_active())
             if self.settings_dialog and self.settings_dialog.isVisible():self.stop_walk(land=True);return
             if not self.settings.get('panel_detached') and (self.bubble.panel_page!='status' or self.bubble.report and self.bubble.report.requested):self.stop_walk(land=True);return
-            if self.roaming.foreground_changed(now):self.stop_walk(land=True);return
+            if not inspect_walk and self.roaming.foreground_changed(now):self.stop_walk(land=True);return
             if self.locomotion.active and not self.locomotion.moving(self.player):return
             tx,ty,bounds=self.walk_target
-            self._fx,self._fy,done=motion_step(self._fx,self._fy,tx,ty,self.roaming.speed(self._fx,self._fy,self.walk_speed),dt,bounds)
+            self._fx,self._fy,done=motion_step(self._fx,self._fy,tx,ty,self.walk_speed if inspect_walk else self.roaming.speed(self._fx,self._fy,self.walk_speed),dt,bounds)
             self.move(round(self._fx),round(self._fy));self.position_bubble()
             # A delayed timer must not park a cross-screen walk in the middle.
             # The target is always in an edge band for horizontal roaming.
-            timed_out=now>self.gesture_until and self.roaming.may_timeout(self._fx,self._fy) and (
-                not self.settings['wander_horizontal_only'] or abs(tx-self._fx)<140)
+            timed_out=now>self.gesture_until and (inspect_walk or (self.roaming.may_timeout(self._fx,self._fy) and (
+                not self.settings['wander_horizontal_only'] or abs(tx-self._fx)<140)))
             if done or timed_out:
+                if inspect_walk:
+                    was_returning=self.interactions._inspect_returning
+                    self.stop_walk(land=was_returning);self.interactions.on_walk_finished();self.buffer_until=now+self.settings['action_gap'];self.next_chain=now+self.settings['random_interval'];return
                 continuing=bool(done and self.roaming.queue)
                 self.stop_walk(land=True,preserve_route=continuing);self.roaming.rest_pending=not continuing;self.buffer_until=now+self.settings['action_gap'];self.next_chain=now+(self.settings['action_gap'] if continuing else self.settings['random_interval']*self.roaming.wait_factor);self.save_settings()
         # Automatic gestures are dispatched in animate(), only after the
@@ -596,6 +678,7 @@ class DesktopPet(EnhancedPet):
 
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:
+            if getattr(self,'interactions',None):self.interactions.on_user_interrupt()
             self.roaming.cancel()
             self._pointer_epoch+=1;self._pointer_pressed=True
             self._last_drag_move=0.
@@ -606,11 +689,15 @@ class DesktopPet(EnhancedPet):
         super().mousePressEvent(event)
         self.schedule_animation()
     def mouseMoveEvent(self,event):
+        if not self._pointer_pressed and not self.dragging:
+            if getattr(self,'interactions',None):self.interactions.on_mouse_move(event.position())
+            return
         if self.settings.get('no_move'):return
-        if not self._pointer_pressed and not self.dragging:return
         # User dragging is the highest priority; it can interrupt a task gesture.
         if event.buttons()&Qt.MouseButton.LeftButton and not self.dragging and hasattr(self,'press_pos'):
             if (event.globalPosition().toPoint()-self.press_pos).manhattanLength()>8:
+                if getattr(self,'interactions',None) and self.interactions.game_hide.active:
+                    self.interactions.game_hide.exit(restore_pos=False,announce=False)
                 self.gate.state='idle'
         super().mouseMoveEvent(event)
         if self.dragging:self.gate.state='drag'
@@ -668,6 +755,7 @@ class DesktopPet(EnhancedPet):
         super().enterEvent(event)
     def leaveEvent(self,event):
         if getattr(self,'edge_dock',None):self.edge_dock.leave()
+        if getattr(self,'interactions',None):self.interactions.on_mouse_leave()
         super().leaveEvent(event)
 
     def cancel_pointer(self):
@@ -798,8 +886,15 @@ class DesktopPet(EnhancedPet):
 
     def resize_character_surface(self,scale,anchor):
         size=round(256*scale)
-        if self.width()!=size or self.height()!=size:self.setFixedSize(size,size)
         position=QPoint(round(anchor.x()+(anchor.width()-size)/2),anchor.bottom()+1-size)
+        if getattr(self,'_wide_base_rect',None) is not None and getattr(self,'_wide_canvas_meta',None) is not None:
+            screen=QApplication.screenAt(anchor.center()) or self.screen() or QApplication.primaryScreen()
+            base_pos=clamp_position(position,QSize(size,size),screen.availableGeometry()) if screen else position
+            self._wide_base_rect=QRect(base_pos,QSize(size,size))
+            aspect,left_ratio=self._wide_canvas_meta
+            self._apply_wide_geometry(self._wide_base_rect,aspect,left_ratio)
+            return
+        if self.width()!=size or self.height()!=size:self.setFixedSize(size,size)
         if self.pos()!=position:self.move(self.constrained_position(position))
 
     def preview_surface_sizes(self,values=None):
@@ -809,7 +904,7 @@ class DesktopPet(EnhancedPet):
         if all(target[key]==previous[key] for key in target):return
         self._surface_preview=target if target!={key:self.settings[key] for key in target} else None
         if target['scale']!=previous['scale']:
-            anchor=self._preview_character_rect or QRect(self.geometry())
+            anchor=self._preview_character_rect or self.base_surface_rect()
             self._preview_character_rect=anchor if target['scale']!=self.settings['scale'] else None
             self.resize_character_surface(target['scale'],anchor)
         if target['card_scale']!=previous['card_scale']:
@@ -843,7 +938,7 @@ class DesktopPet(EnhancedPet):
             self._codex_exit_gate.reset()
         if 'antigravity_exit' in values and values['antigravity_exit']!=previous.get('antigravity_exit'):
             self._agy_exit_gate.reset()
-        scale_anchor=self._preview_character_rect or self.geometry()
+        scale_anchor=self._preview_character_rect or self.base_surface_rect()
         if scale_change:self._surface_preview=None;self._preview_character_rect=None
         self.settings=candidate
         if self.enhanced_ready:self.quiet_background_speech()
@@ -877,10 +972,9 @@ class DesktopPet(EnhancedPet):
         if (self.settings['no_move'] or not self.wandering or
             any(self.settings.get(k)!=previous.get(k) for k in POLICY_KEYS)):self.stop_walk()
         if self.settings['no_move']:self.throwing=False
-        through=Qt.WindowType.WindowTransparentForInput
-        if bool(self.windowFlags()&through)!=self.settings['mouse_through']:
-            visible=self.isVisible();self.setWindowFlag(through,self.settings['mouse_through'])
-            if visible:self.show()
+        if not self.settings.get('character_visible',True) and getattr(self,'interactions',None) and self.interactions.game_hide.active:
+            self.interactions.game_hide.exit(restore_pos=True,announce=False)
+        self.sync_mouse_through()
         self.sync_panel_flags()
         if values.get('bubble') is False:
             self.bubble.size_transition.cancel();self.bubble.panel_page='status';self.bubble.expanded=False
@@ -891,6 +985,7 @@ class DesktopPet(EnhancedPet):
         if self._visibility_ready:self.apply_surface_visibility()
         if values.get("bubble") is False:self.bubble.hide()
         if self.video_yield:self.video_yield.reconcile()
+        if getattr(self,'interactions',None):self.interactions.configure()
         self.surface_policy.configure()
         self.next_chain=time.monotonic()+self.settings['random_interval'];self.next_talk=time.monotonic()+self.settings['talk_min']
         self.schedule_animation()
@@ -915,6 +1010,13 @@ class DesktopPet(EnhancedPet):
         changed={key:copy.deepcopy(value) for key,value in self.settings.items() if previous.get(key)!=value}
         if changed:
             self.settings_revision+=1;self.settingsChanged.emit(changed)
+
+    def sync_mouse_through(self):
+        through=Qt.WindowType.WindowTransparentForInput
+        effective=bool(self.settings.get('mouse_through',False) or (getattr(self,'interactions',None) and self.interactions.game_hide.should_pass_through()))
+        if bool(self.windowFlags()&through)!=effective:
+            visible=self.isVisible();self.setWindowFlag(through,effective)
+            if visible:self.show()
 
     def save_bubble_mode(self,mode):
         self.settings['bubble_mode']=mode;self.save_settings()
@@ -952,10 +1054,11 @@ class DesktopPet(EnhancedPet):
         super().ensure_on_screen()
         if getattr(self,'edge_dock',None):self.edge_dock.reconcile()
         if getattr(self,'enhanced_ready',False):
-            if sys.platform=='win32' and QApplication.platformName()=='windows' and self.isVisible() and not self.dragging and not self.edge_dock.active:
+            if sys.platform=='win32' and QApplication.platformName()=='windows' and self.isVisible() and not self.dragging and not self.edge_dock.active and not (getattr(self,'interactions',None) and self.interactions.game_hide.active):
                 from native_coordinates import keep_window_in_work_area
                 scale=(self._surface_preview or self.settings)['scale']
-                if keep_window_in_work_area(int(self.winId()),logical_size=round(256*scale),qt_ratio=self.devicePixelRatioF()):
+                logical_size=(self.width(),self.height()) if getattr(self,'_wide_base_rect',None) is not None else round(256*scale)
+                if keep_window_in_work_area(int(self.winId()),logical_size=logical_size,qt_ratio=self.devicePixelRatioF()):
                     self.position_bubble()
             self.request_decode_sync()
 
@@ -1007,6 +1110,7 @@ class DesktopPet(EnhancedPet):
         if not self.isVisible() and self.player:
             self.locomotion.cancel();self.walking=False;self.walk_target=None
             self.sustained.cancel();self.player.close();self.continuous.clear();self.gate.state='idle';self._resume_idle=True
+            self.restore_square_surface()
 
     def event(self,event):
         if getattr(self,'enhanced_ready',False):
@@ -1022,6 +1126,10 @@ class DesktopPet(EnhancedPet):
         result=super().event(event)
         if event.type() in (QEvent.Type.Hide,QEvent.Type.Show,QEvent.Type.Move) and getattr(self,'_task_hint',None):
             self._task_hint.follow()
+        if event.type() in (QEvent.Type.Hide,QEvent.Type.Show) and getattr(self,'interactions',None):
+            self.interactions.configure()
+        elif event.type()==QEvent.Type.Move and getattr(self,'interactions',None):
+            self.interactions.on_character_moved()
         if event.type() in (QEvent.Type.DevicePixelRatioChange,QEvent.Type.Show,QEvent.Type.Resize) and getattr(self,'enhanced_ready',False):
             self.request_decode_sync()
         if event.type()==QEvent.Type.DevicePixelRatioChange:self.request_display_reflow()
@@ -1032,12 +1140,13 @@ class DesktopPet(EnhancedPet):
         if not self.enhanced_ready:return
         self.collect_settings()
         self.settings['facing']=self.walk_direction
-        rect=self._preview_character_rect or self.geometry()
+        rect=self._preview_character_rect or self.base_surface_rect()
         self.settings['position']=[rect.x(),rect.y()]
         screen=QApplication.screenAt(rect.center()) or QApplication.primaryScreen();a=screen.availableGeometry()
         self.settings['screen_position']=relative_position(rect.x(),rect.y(),rect.width(),rect.height(),(a.x(),a.y(),a.width(),a.height()),screen.name())
         atomic_json(CONFIG,self.settings)
     def restore_saved_position(self):
+        self.restore_square_surface()
         saved=self.settings.get('screen_position')
         if isinstance(saved,dict):
             screen=next((s for s in QApplication.screens() if s.name()==saved.get('screen')),QApplication.primaryScreen());a=screen.availableGeometry()
@@ -1045,11 +1154,16 @@ class DesktopPet(EnhancedPet):
             except (ValueError,TypeError):self.ensure_on_screen()
         self.position_bubble()
     def reset_position(self):
+        if getattr(self,'interactions',None) and self.interactions.game_hide.active:
+            self.interactions.game_hide.exit(restore_pos=False,announce=False)
         self.edge_dock.clear(immediate=True)
+        self.restore_square_surface()
         self.stop_walk();self.throwing=False
         screen=QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen();a=screen.availableGeometry()
         self.move(clamp_position(QPoint(a.right()-self.width()-20,a.bottom()-self.height()-20),self.size(),a));self.remember_wander_home();self.position_bubble();self.save_settings()
     def recover(self):
+        if getattr(self,'interactions',None) and self.interactions.game_hide.active:
+            self.interactions.game_hide.exit(restore_pos=True,announce=False)
         self.edge_dock.clear(immediate=True)
         self._desktop_hidden=False;values={'mouse_through':False}
         # Recovery from the tray must be useful even when both surfaces were
@@ -1091,7 +1205,9 @@ class DesktopPet(EnhancedPet):
         if not self._visibility_ready:return
         self.edge_dock.reconcile()
         if self._fullscreen_yielded:
-            self.hide();self.bubble.hide();self.tick.stop();self.pause_hidden_animation();return
+            self.hide();self.bubble.hide();self.tick.stop();self.pause_hidden_animation()
+            if getattr(self,'interactions',None):self.interactions.configure()
+            return
         character=(not self._materials_missing and self.settings.get('character_visible',True) and
                    not self._desktop_hidden and not self._focus_hidden)
         if character:
@@ -1099,9 +1215,11 @@ class DesktopPet(EnhancedPet):
         else:
             self.stop_walk();self.throwing=False;self.cancel_pointer();self.hide();self.tick.stop();self.pause_hidden_animation()
             if self._pending_material:self.apply_material()
-        if not self._desktop_hidden and (not self._focus_hidden or self.editing_while_focus_hidden()) and (self.bubble.enabled or self.bubble.panel_page!='status'):
+        game_hiding_panel=bool(getattr(self,'interactions',None) and self.interactions.game_hide.active and not self.settings.get('panel_detached') and self.bubble.panel_page=='status')
+        if not self._desktop_hidden and not game_hiding_panel and (not self._focus_hidden or self.editing_while_focus_hidden()) and (self.bubble.enabled or self.bubble.panel_page!='status'):
             self.bubble.show();self.position_bubble()
         else:self.bubble.hide()
+        if getattr(self,'interactions',None):self.interactions.configure()
     def remember_card_anchor(self,rect):
         screen=QApplication.screenAt(rect.center()) or QApplication.primaryScreen();a=screen.availableGeometry()
         # QRect.center() truncates the half-pixel center of even-width cards.
@@ -1212,14 +1330,20 @@ class DesktopPet(EnhancedPet):
         self.refresh_quota(manual=True)
 
     def action_groups(self):
+        from pet_interactions import manifest_slot_items
         return {'待机':self.idles,'转向':self.manifest.get('turnAnimations',[]),'移动':self.manifest.get('moveAnimations',[]),
             '点击回应':self.manifest.get('clickAnimations') or [v for v in self.variants if v['id'] in ('01','08','09','10','11')],
             '互动动作':self.variants,'工作动作':[v for v in self.manifest.get('workAnimations',[]) if v], '额度回应（不刷新数据）':[self.manifest['quotaAnimation']] if self.manifest.get('quotaAnimation') else [],
             '拖拽':[self.manifest['dragAnimation']] if self.manifest.get('dragAnimation') else [],
-            '落地':[self.manifest['landingAnimation']] if self.manifest.get('landingAnimation') else []}
+            '落地':[self.manifest['landingAnimation']] if self.manifest.get('landingAnimation') else [],
+            '偷看探头':manifest_slot_items(self.manifest,'peek')+manifest_slot_items(self.manifest,'inspect'),
+            '摸头与惊慌':manifest_slot_items(self.manifest,'pet_happy')+manifest_slot_items(self.manifest,'pet_tease')}
     def populate_tray(self):self.build_menu(self.tray_menu,tray=True)
     def execute_command(self,command,checked=False):
         if command.startswith('mode_'):self.bubble.set_mode(command[5:]);return
+        if command=='game_hide':
+            if getattr(self,'interactions',None):self.interactions.game_hide.toggle()
+            return
         toggles={'character':'character_visible','pin':'on_top','lock':'no_move','through':'mouse_through','bubble':'bubble','detach':'panel_detached'}
         if command in toggles:self.set_option(toggles[command],checked);return
         if command=='status' and not self.settings['bubble']:self.set_option('bubble',True)
@@ -1228,11 +1352,13 @@ class DesktopPet(EnhancedPet):
             'walk':lambda:self.set_option('wandering',not self.settings['wandering']),'quit':self.close}
         commands[command]()
     def menu_command(self,menu,command):
+        game_hide_on=bool(getattr(self,'interactions',None) and self.interactions.game_hide.active)
         labels={'status':'查看状态','settings':'桌宠设置…',
             'visible':'显示桌面组件' if self._desktop_hidden else '隐藏全部组件','recover':'找回组件并关闭穿透','character':'显示人物',
             'mode_auto':'自动 / 正常卡片','mode_mini':'胶囊模式','mode_minimal':'极简：额度百分比',
             'position':'回到当前屏幕右下角','pin':'始终置顶','lock':'锁定人物位置（含拖动）',
             'through':'鼠标穿透（从托盘恢复）','bubble':'显示面板','detach':'面板位置独立于人物','quit':'退出桌宠',
+            'game_hide':'游戏模式（躲猫猫）',
             'walk':('自主走动（位置已锁定）' if self.settings['no_move'] else '暂停自主走动' if self.settings['wandering'] else '恢复自主走动')}
         if command=='chat':
             character=self.manifest.get('character')
@@ -1243,6 +1369,9 @@ class DesktopPet(EnhancedPet):
         action=menu.addAction(labels[command]);action.setObjectName('command_'+command)
         key={'character':'character_visible','pin':'on_top','lock':'no_move','through':'mouse_through','bubble':'bubble','detach':'panel_detached'}.get(command)
         if key:action.setCheckable(True);action.setChecked(self.settings[key])
+        if command=='game_hide':
+            action.setCheckable(True);action.setChecked(game_hide_on)
+            action.setEnabled(not self._materials_missing and self.settings.get('character_visible',True))
         if command.startswith('mode_'):action.setCheckable(True);action.setChecked(self.bubble.bubble_mode==command[5:])
         if command=='walk':action.setEnabled(not self.settings['no_move'])
         action.triggered.connect(lambda value=False,c=command:QTimer.singleShot(0,self,lambda:self.execute_command(c,value)))
@@ -1251,6 +1380,7 @@ class DesktopPet(EnhancedPet):
         menu.clear()
         for command in ('status','chat','settings'):self.menu_command(menu,command)
         menu.addSeparator()
+        self.menu_command(menu,'game_hide')
         self.menu_command(menu,'visible')
         if tray:self.menu_command(menu,'recover')
         else:
@@ -1421,6 +1551,10 @@ class DesktopPet(EnhancedPet):
                 preferences['theme']=theme
             preferences['character_theme_initialized']=True
         self.stop_walk();self.throwing=False;self.gate.state='idle'
+        if getattr(self,'interactions',None):
+            if self.interactions.game_hide.active:self.interactions.game_hide.exit(restore_pos=True,announce=False)
+            self.interactions.on_user_interrupt()
+            self.interactions.head_pat.reset()
         self.sustained.cancel();self.continuous.clear()
         try:
             self.asset_root=root;self.manifest=m;self.idles=[m['idle']]+m.get('additionalIdleAnimations',[]);self.variants=m.get('variants',[])
@@ -1631,6 +1765,9 @@ class DesktopPet(EnhancedPet):
             self.connection_health.record('quota',dict(state='degraded',code='quota_expired'))
         value['ui_revision']=89
         value['edge_docked']=self.edge_dock.active;value['edge_side']=self.edge_dock.side;value['edge_pose']=self.edge_dock.amount
+        value['fun_interactions_enabled']=bool(self.settings.get('fun_interactions',True))
+        value['game_hide_active']=bool(getattr(self,'interactions',None) and self.interactions.game_hide.active)
+        value['game_hide_phase']=self.interactions.game_hide.phase if getattr(self,'interactions',None) else 'off'
         value['distinct_theme_palettes']=True
         value['preview_header_icons']=True
         value['island_centered_status']=True
@@ -1683,6 +1820,7 @@ class DesktopPet(EnhancedPet):
         self._codex_closing=True;self.codex_timer.stop();self.click_timer.stop();self.last_click=None
         if self._task_hint:self._task_hint.dismiss(immediate=True);self._task_hint.deleteLater();self._task_hint=None
         self.surface_policy.shutdown()
+        if getattr(self,'interactions',None):self.interactions.shutdown()
         self.edge_dock.shutdown();self.cancel_pointer();self.sustained.cancel();self.locomotion.cancel();self.codex_navigation.close()
         if self.bubble.report:self.bubble.report.animation.stop();self.bubble.report.hide()
         if self.chat_window:self.chat_window.shutdown()

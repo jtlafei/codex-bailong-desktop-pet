@@ -98,4 +98,111 @@ class DecodeGeometryTests(unittest.TestCase):
         self.assertTrue(keep_window_in_work_area(7,api,logical_size=205,qt_ratio=1))
         api.SetWindowPos.assert_called_once_with(7,None,-1646,1187,205,205,0x0214)
 
+    def test_native_recovery_preserves_wide_logical_size_tuple(self):
+        from ctypes import cast,POINTER
+        from ctypes.wintypes import RECT
+        from native_coordinates import MonitorInfo,keep_window_in_work_area
+
+        api=Mock()
+        api.SetThreadDpiAwarenessContext.return_value=42
+        rect=RECT(200,400,616,656)
+        api.GetWindowRect.side_effect=lambda hwnd,result:(cast(result,POINTER(RECT)).__setitem__(0,rect),True)[1]
+        api.GetMonitorInfoW.side_effect=lambda monitor,result:(setattr(cast(result,POINTER(MonitorInfo)).contents,'work',RECT(0,0,1920,1040)),True)[1]
+        api.GetDpiForWindow.return_value=96
+        self.assertFalse(keep_window_in_work_area(9,api,logical_size=(416,256),qt_ratio=1))
+        api.SetWindowPos.assert_not_called()
+        rect=RECT(1650,400,2066,656)
+        self.assertTrue(keep_window_in_work_area(9,api,logical_size=(416,256),qt_ratio=1))
+        api.SetWindowPos.assert_called_once_with(9,None,1504,400,0,0,0x0215)
+
+    def test_stream_player_preserves_wide_aspect_ratio_across_advance_and_resize(self):
+        import tempfile,time
+        from pathlib import Path
+        from PIL import Image
+        from stream_player import StreamPlayer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'wide.webp'
+            f0=Image.new('RGBA',(832,512),(120,80,220,255))
+            f1=Image.new('RGBA',(832,512),(220,120,80,255))
+            f0.save(path,save_all=True,append_images=[f1],duration=40,loop=0)
+            player=StreamPlayer()
+            try:
+                first=player.start(path,128,duration=.08)
+                self.assertEqual((first.width(),first.height()),(208,128))
+                self.assertEqual(player.size,128)
+                self.assertEqual(player.frame_dims,(208,128))
+                deadline=time.monotonic()+2
+                nxt=None
+                while nxt is None and time.monotonic()<deadline:
+                    time.sleep(.05)
+                    nxt,_=player.advance(128)
+                self.assertIsNotNone(nxt)
+                self.assertEqual((nxt.width(),nxt.height()),(208,128))
+                resized=player.resize(256)
+                self.assertEqual((resized.width(),resized.height()),(416,256))
+            finally:
+                player.close()
+
+    def test_wide_canvas_surface_expands_anchors_and_restores_square_bounds(self):
+        from PySide6.QtCore import QPoint,QRect
+        from PySide6.QtWidgets import QWidget
+
+        class FakeSurface(QWidget):
+            base_surface_size=DesktopPet.base_surface_size
+            base_surface_rect=DesktopPet.base_surface_rect
+            restore_square_surface=DesktopPet.restore_square_surface
+            _apply_wide_geometry=DesktopPet._apply_wide_geometry
+            sync_canvas_surface=DesktopPet.sync_canvas_surface
+            resize_character_surface=DesktopPet.resize_character_surface
+            is_mirrored=DesktopPet.is_mirrored
+            def __init__(self):
+                super().__init__()
+                self.settings={'scale':1.0}
+                self._surface_preview=None
+                self._wide_base_rect=None
+                self._wide_canvas_meta=None
+                self.edge_dock=None
+                self.walk_direction=1
+                self.current=None
+                self.manifest={}
+                self.mode='click'
+                self.dragging=False
+                self.setFixedSize(256,256)
+                self.move(500,300)
+            def constrained_position(self,position,pointer=None):
+                return QPoint(position)
+
+        surf=FakeSurface()
+        area=QRect(0,0,1920,1040)
+        screen=Mock(availableGeometry=Mock(return_value=area))
+        with patch('desktop.QApplication.screenAt',return_value=screen),patch('desktop.QApplication.primaryScreen',return_value=screen):
+            # Unmirrored: 832x512 (aspect=1.625) with canvasLeftRatio=0.25 -> 416x256 shifted left by 64px
+            self.assertTrue(surf.sync_canvas_surface(QPixmap(832,512),{'canvasLeftRatio':0.25}))
+            self.assertEqual((surf.width(),surf.height()),(416,256))
+            self.assertEqual((surf.x(),surf.y()),(436,300))
+            # Base rect stays original square (500,300,256,256) for save_settings()
+            self.assertEqual(surf.base_surface_rect(),QRect(500,300,256,256))
+
+            # Mirrored: left extension flips to (1.625 - 1.0) - 0.25 = 0.375 -> shifted left by 96px
+            surf.walk_direction=-1
+            self.assertTrue(surf.sync_canvas_surface(QPixmap(832,512),{'canvasLeftRatio':0.25}))
+            self.assertEqual((surf.x(),surf.y()),(404,300))
+
+            # Returning to square animation restores exact original square geometry
+            self.assertTrue(surf.sync_canvas_surface(QPixmap(512,512),{}))
+            self.assertEqual((surf.width(),surf.height()),(256,256))
+            self.assertEqual((surf.x(),surf.y()),(500,300))
+            self.assertIsNone(surf._wide_base_rect)
+
+            # Near right screen edge: wide window clamps inside available work area, then restores cleanly
+            surf.walk_direction=1
+            surf.move(1640,300)
+            self.assertTrue(surf.sync_canvas_surface(QPixmap(832,512),{'canvasLeftRatio':0.25}))
+            self.assertEqual((surf.width(),surf.height()),(416,256))
+            self.assertLessEqual(surf.x()+surf.width(),area.right()+1)
+            self.assertTrue(surf.restore_square_surface())
+            self.assertEqual((surf.width(),surf.height()),(256,256))
+            self.assertEqual((surf.x(),surf.y()),(1640,300))
+
 if __name__=='__main__':unittest.main()

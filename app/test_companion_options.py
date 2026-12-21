@@ -97,6 +97,67 @@ class Changes(unittest.TestCase):
   self.assertLessEqual(abs(ball_r.bottom()-body_r.bottom()),1)
   self.assertFalse(ball_r.intersects(body_r));self.assertFalse(ball_r.intersects(hint_r))
 
+ def test_nomirror_prevents_horizontal_flip_on_speech_bubble_clips_while_allowing_walk(self):
+  from PySide6.QtCore import QRectF
+  from PySide6.QtGui import QImage,QPainter
+  p=self.pet;p.show();p.press_feedback=0.;p.walk_direction=-1;p._materials_missing=False
+  image=QImage(256,256,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+  painter=QPainter(image);painter.fillRect(20,80,40,80,Qt.GlobalColor.white);painter.end()
+  p._hit_image=image;canvas=QRectF(p.rect())
+  # Normal action without noMirror mirrors when facing left.
+  p.manifest=dict(p.manifest,noMirror=False);p.current=dict(id='normal');p.mode='variant'
+  self.assertTrue(p.is_mirrored());self.assertLess(p.frame_transform(canvas).m11(),0)
+  # Item-level noMirror disables horizontal flip even when facing left.
+  p.current=dict(id='speech',noMirror=True);p.mode='variant'
+  self.assertFalse(p.is_mirrored());self.assertGreater(p.frame_transform(canvas).m11(),0)
+  # Hit-testing stays aligned with unmirrored drawing (left rect at x=20..60).
+  sx=int(round(40*p.width()/256));sy=int(round(120*p.height()/256))
+  self.assertTrue(p.alpha_hit(sx,sy));self.assertFalse(p.alpha_hit(p.width()-sx,sy))
+  # Character-level noMirror disables flip for idle/variant, but still allows normal walk clips to mirror.
+  p.manifest=dict(p.manifest,noMirror=True);p.current=dict(id='plain');p.mode='variant'
+  self.assertFalse(p.is_mirrored())
+  p.mode='walk';self.assertTrue(p.is_mirrored())
+  p.walk_direction=1
+
+ def test_minimal_orb_and_task_hint_avoid_mid_action_expansion_and_return_on_idle(self):
+  from PySide6.QtCore import QRectF
+  from PySide6.QtGui import QImage,QPainter
+  from PIL import Image,ImageDraw
+  p=self.pet;p.tick.stop();p.show();p.apply_settings(dict(bubble=True,bubble_mode='minimal',panel_detached=False,commentary=True,sound=False,status_actions=False),save=False)
+  p.bubble.size_transition.complete();p.bubble.size_transition.release_landing();APP.processEvents()
+  # Build a real 3-frame animated WebP whose frame 0 is narrow/short and frame 1 expands right & up.
+  clip=Path(self.tmp.name)/'expand_action.webp'
+  f0=Image.new('RGBA',(256,256),(0,0,0,0));ImageDraw.Draw(f0).rectangle([96,104,160,216],fill=(255,255,255,255))
+  f1=Image.new('RGBA',(256,256),(0,0,0,0));ImageDraw.Draw(f1).rectangle([80,24,232,224],fill=(255,255,255,255))
+  f0.save(clip,save_all=True,append_images=[f1,f0],duration=100,loop=0)
+  idle_img=QImage(256,256,QImage.Format.Format_ARGB32);idle_img.fill(Qt.GlobalColor.transparent)
+  painter=QPainter(idle_img);painter.fillRect(96,104,64,112,Qt.GlobalColor.white);painter.end()
+  idle_item=p.manifest.get('idle') or dict(id='idle')
+  class StubPlayer:
+   def __init__(self,path):self.path=path;self.frame_index=0
+  p.player=StubPlayer(None);p.current=idle_item;p.mode='idle';p._hit_image=idle_img;p._materials_missing=False
+  p.press_feedback=0.;p.walk_direction=1;p.edge_dock._standing_bounds=None;p.edge_dock._action_bounds.clear()
+  p.on_activity(dict(kind='status',source='antigravity',session='antigravity:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',turn='t1',state='working',active=1,title='避让验收',display='动作外框避让'))
+  area=p.screen().availableGeometry();canvas=QRectF(p.rect())
+  center_pos=QPoint(area.center().x()-p.width()//2,area.center().y()-p.height()//2)
+  p.move(center_pos);p.position_bubble();APP.processEvents()
+  ball_idle=p.bubble.geometry();hint_idle=p._task_hint.geometry()
+  # Switch to expanding action; sync-populate cache to deterministically assert full-action avoidance.
+  p.current=dict(id='expand',file='expand_action.webp');p.mode='variant';p.player=StubPlayer(clip)
+  union_local=p.edge_dock.action_bounds(canvas,sync=True)
+  p._task_hint._placement=None;p.position_bubble();APP.processEvents()
+  union_global=union_local.toAlignedRect().translated(p.pos())
+  ball_act=p.bubble.geometry();hint_act=p._task_hint.geometry()
+  self.assertGreater(ball_act.left(),ball_idle.left())
+  self.assertFalse(ball_act.intersects(union_global))
+  self.assertLess(hint_act.bottom(),hint_idle.bottom())
+  self.assertFalse(hint_act.intersects(union_global))
+  # Returning to idle snaps both back to the compact standing anchor.
+  p.current=idle_item;p.mode='idle';p.player=StubPlayer(None);p._task_hint._placement=None
+  p.position_bubble();APP.processEvents()
+  self.assertEqual(p.bubble.geometry(),ball_idle)
+  self.assertEqual(p._task_hint.geometry(),hint_idle)
+
  def test_system_notifications_default_off_and_can_be_enabled_in_settings(self):
   p=self.pet
   self.assertFalse(p.settings['system_notifications'])

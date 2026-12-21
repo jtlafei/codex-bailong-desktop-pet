@@ -1,6 +1,7 @@
 """Manual edge peeking on the existing pet surface; no extra native window."""
 from collections import OrderedDict
-from PySide6.QtCore import QObject,QPoint,QPointF,QRect,QRectF,QTimer,QVariantAnimation,QEasingCurve
+import threading
+from PySide6.QtCore import QObject,QPoint,QPointF,QRect,QRectF,QTimer,QVariantAnimation,QEasingCurve,Signal
 from PySide6.QtGui import QTransform,QCursor,QImage
 from PySide6.QtWidgets import QApplication
 from settings_controls import motion_enabled
@@ -25,11 +26,13 @@ def standing_axis_offset(near,far,near_padding,far_padding,reach):
     return sign*max(0.,padding-6)*(1-distance/reach)
 
 class EdgeDock(QObject):
+    _action_bounds_ready=Signal(object,object)
     def __init__(self,pet):
         super().__init__(pet);self.pet=pet;self.side=None;self.amount=0.;self.temporary=False;self.drop_latched=False
         self.animation=QVariantAnimation(self);self.animation.setDuration(240)
         self.target_amount=0.
-        self._measured_item=None;self._frame_bounds=OrderedDict();self._standing_bounds=None
+        self._measured_item=None;self._frame_bounds=OrderedDict();self._standing_bounds=None;self._action_bounds=OrderedDict();self._pending_action_bounds=set()
+        self._action_bounds_ready.connect(self._on_action_bounds_ready)
         self.animation.setEasingCurve(QEasingCurve.Type.OutCubic);self.animation.valueChanged.connect(self._advance)
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self._hover_check)
     @property
@@ -119,6 +122,76 @@ class EdgeDock(QObject):
         x0,y0,x1,y1=bounds;target=p.frame_target(canvas)
         return QRectF(target.left()+x0*target.width(),target.top()+y0*target.height(),
                       (x1-x0)*target.width(),(y1-y0)*target.height())
+    def _is_mirrored(self):
+        p=self.pet
+        return p.is_mirrored() if hasattr(p,'is_mirrored') else getattr(p,'walk_direction',1)<0
+    def _mirror_rect(self,rect,canvas):
+        return QRectF(canvas.right()-(rect.right()-canvas.left()),rect.top(),rect.width(),rect.height())
+    def _scan_action_bounds(self,path):
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                w,h=im.size;n=getattr(im,'n_frames',1)
+                if w<=0 or h<=0 or n<=0:return None
+                idxs=range(n) if n<=12 else sorted({round(i*(n-1)/11) for i in range(12)})
+                ux0,uy0,ux1,uy1=w,h,0,0
+                for idx in idxs:
+                    im.seek(idx)
+                    alpha=im.convert('RGBA').getchannel('A')
+                    bb=alpha.point([0]*12+[255]*244).getbbox()
+                    if bb:
+                        if bb[0]<ux0:ux0=bb[0]
+                        if bb[1]<uy0:uy0=bb[1]
+                        if bb[2]>ux1:ux1=bb[2]
+                        if bb[3]>uy1:uy1=bb[3]
+                if ux1>ux0 and uy1>uy0:return (ux0/w,uy0/h,ux1/w,uy1/h)
+        except OSError:return None
+        return None
+    def _request_action_bounds(self,path,key):
+        if key in self._pending_action_bounds:return
+        self._pending_action_bounds.add(key)
+        def worker():
+            norm=self._scan_action_bounds(path)
+            try:self._action_bounds_ready.emit(key,norm)
+            except RuntimeError:pass
+        threading.Thread(target=worker,name='action-bounds',daemon=True).start()
+    def _on_action_bounds_ready(self,key,norm):
+        self._pending_action_bounds.discard(key)
+        self._action_bounds[key]=norm
+        if len(self._action_bounds)>64:self._action_bounds.popitem(last=False)
+        p=self.pet;player=getattr(p,'player',None);path=getattr(player,'path',None) if player else None
+        if not path or str(path)!=key[0]:return
+        if getattr(p,'_task_hint',None):p._task_hint._placement=None
+        if getattr(p,'enhanced_ready',False) and getattr(p,'_visibility_ready',False):
+            p.position_bubble()
+        elif getattr(p,'_task_hint',None):
+            p._task_hint.follow()
+    def action_bounds(self,canvas,sync=False):
+        """Return the sampled full-clip visible union rect (unmirrored) without blocking the UI thread."""
+        p=self.pet
+        frame_rect=self.frame_bounds(canvas)
+        if p._materials_missing or not p.current:return frame_rect
+        player=getattr(p,'player',None)
+        path=getattr(player,'path',None) if player else None
+        if not path:return frame_rect
+        try:
+            stat=path.stat();key=(str(path),stat.st_mtime_ns,stat.st_size)
+        except OSError:return frame_rect
+        if key not in self._action_bounds:
+            if sync:
+                self._action_bounds[key]=self._scan_action_bounds(path)
+                if len(self._action_bounds)>64:self._action_bounds.popitem(last=False)
+            else:
+                self._request_action_bounds(path,key)
+                return frame_rect
+        else:
+            self._action_bounds.move_to_end(key)
+        norm=self._action_bounds[key]
+        if norm is None:return frame_rect
+        x0,y0,x1,y1=norm;target=p.frame_target(canvas)
+        union=QRectF(target.left()+x0*target.width(),target.top()+y0*target.height(),
+                     (x1-x0)*target.width(),(y1-y0)*target.height())
+        return frame_rect.united(union) if not frame_rect.isEmpty() else union
     def standing_bounds(self,canvas):
         """Return a stable standing silhouette rect so attached minimal badges do not jitter per frame."""
         p=self.pet
@@ -129,8 +202,7 @@ class EdgeDock(QObject):
             key=('idle',player.path,canvas.width(),canvas.height())
         elif self._standing_bounds and self._standing_bounds[0][0]=='idle' and idle and self._standing_bounds[0][2:]==(canvas.width(),canvas.height()) and p.mode!='idle':
             bounds=QRectF(self._standing_bounds[1])
-            if p.walk_direction<0:
-                bounds=QRectF(canvas.right()-(bounds.right()-canvas.left()),bounds.top(),bounds.width(),bounds.height())
+            if self._is_mirrored():bounds=self._mirror_rect(bounds,canvas)
             return bounds
         else:
             key=('frame',id(p.current),p._hit_image.cacheKey(),canvas.width(),canvas.height())
@@ -139,9 +211,23 @@ class EdgeDock(QObject):
         else:
             bounds=self.frame_bounds(canvas)
             if not bounds.isEmpty():self._standing_bounds=(key,QRectF(bounds))
-        if not bounds.isEmpty() and p.walk_direction<0:
-            bounds=QRectF(canvas.right()-(bounds.right()-canvas.left()),bounds.top(),bounds.width(),bounds.height())
+        if not bounds.isEmpty() and self._is_mirrored():
+            bounds=self._mirror_rect(bounds,canvas)
         return bounds
+    def action_attached_bounds(self,canvas):
+        """Stable standing rect during idle; expands once to full-action bounds when a non-idle clip widens/drops."""
+        base=self.standing_bounds(canvas)
+        if getattr(self.pet,'mode','idle')=='idle':return base
+        union=self.action_bounds(canvas)
+        if union.isEmpty():return base
+        if self._is_mirrored():union=self._mirror_rect(union,canvas)
+        if base.isEmpty():return union
+        expanded=base.united(union)
+        # Ignore tiny breathing/hand shifts so the minimal orb stays steady on subtle clips.
+        if (base.left()-expanded.left()<=10. and expanded.right()-base.right()<=10.
+                and expanded.bottom()-base.bottom()<=10.):
+            return base
+        return expanded
     def standing_offset(self,canvas):
         p=self.pet;screen=p.screen()
         if screen is None:return QPointF()
@@ -150,11 +236,18 @@ class EdgeDock(QObject):
         top=p.y()-area.top();bottom=area.bottom()+1-p.y()-p.height()
         horizontal_reach=p.width()/3;vertical_reach=p.height()/3
         if min(left,right)>=horizontal_reach and min(top,bottom)>=vertical_reach:return QPointF()
-        bounds=self.frame_bounds(canvas)
+        # During non-idle animations (e.g. crouching/lying low to peek at a file),
+        # keep the stable idle silhouette padding so lowering the head never lifts
+        # the character upward toward the top screen edge.
+        if (p.mode!='idle' and self._standing_bounds and self._standing_bounds[0][0]=='idle'
+                and self._standing_bounds[0][2:]==(canvas.width(),canvas.height())):
+            bounds=QRectF(self._standing_bounds[1])
+        else:
+            bounds=self.frame_bounds(canvas)
         if bounds.isEmpty():return QPointF()
         left_padding=bounds.left()-canvas.left();right_padding=canvas.right()-bounds.right()
         top_padding=bounds.top()-canvas.top();bottom_padding=canvas.bottom()-bounds.bottom()
-        if p.walk_direction<0:left_padding,right_padding=right_padding,left_padding
+        if self._is_mirrored():left_padding,right_padding=right_padding,left_padding
         return QPointF(standing_axis_offset(left,right,left_padding,right_padding,horizontal_reach),
                        standing_axis_offset(top,bottom,top_padding,bottom_padding,vertical_reach))
     def transform(self,canvas):
