@@ -449,12 +449,13 @@ class DesktopPet(EnhancedPet):
         if interactions is not None:
             override=interactions.game_hide.mirror_override()
             if override is not None:return bool(override)
-        if getattr(self,'walk_direction',1)>=0:return False
         current=getattr(self,'current',None)
         if isinstance(current,dict) and current.get('noMirror'):return False
         manifest=getattr(self,'manifest',None)
         if isinstance(manifest,dict) and manifest.get('noMirror') and getattr(self,'mode','')!='walk':return False
-        return True
+        want_left=getattr(self,'walk_direction',1)<0
+        native_left=isinstance(current,dict) and str(current.get('nativeFacing') or '').lower()=='left'
+        return want_left!=native_left
 
     def frame_transform(self,canvas):
         transform=QTransform()

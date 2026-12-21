@@ -429,6 +429,12 @@ class DesktopPetInteractionIntegrationTests(unittest.TestCase):
             p.stop_walk(land=False)
             self.assertTrue(p.interactions.on_walk_finished())
             self.assertEqual(p.current['id'], 'inspect')
+            # Verify nativeFacing='left' does not flip when facing left (-1) and flips when facing right (+1).
+            p.current = dict(p.current, nativeFacing='left')
+            p.walk_direction = -1
+            self.assertFalse(p.is_mirrored())
+            p.walk_direction = 1
+            self.assertTrue(p.is_mirrored())
             self.assertTrue(p.interactions._reaction_timer.isActive())
             self.assertFalse(p.interactions._return_timer.isActive())
 
