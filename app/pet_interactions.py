@@ -1169,9 +1169,12 @@ class GameHideController(QObject):
         self._summon_away_since = None
         self.hub._clear_inspect_pipeline()
         self.hub.lock.acquire('game_hide', 0.0, time.monotonic(), force=True)
-        # Hide attached panel temporarily without touching saved settings['bubble'].
-        if not p.settings.get('panel_detached') and p.bubble.isVisible() and p.bubble.panel_page == 'status':
-            p.bubble.hide()
+        # Hide attached panel (card / minimal floating ball / report) temporarily without touching saved settings['bubble'].
+        if not p.settings.get('panel_detached') and p.bubble.panel_page == 'status':
+            if p.bubble.isVisible():
+                p.bubble.hide()
+            if getattr(p.bubble, 'report', None) and p.bubble.report.isVisible():
+                p.bubble.report.hide()
         self.hub.clear_hint(immediate=True)
         self._select_peek_clip(play_now=False)
         self._sync_pass_through()

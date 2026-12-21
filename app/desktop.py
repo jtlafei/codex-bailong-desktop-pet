@@ -1188,7 +1188,10 @@ class DesktopPet(EnhancedPet):
         if hidden:
             self.stop_walk();self.throwing=False;self.cancel_pointer();self.hide();self.bubble.hide();self.tick.stop();self.pause_hidden_animation()
         else:self.apply_surface_visibility()
+    def game_hiding_panel(self):
+        return bool(getattr(self,'interactions',None) and self.interactions.game_hide.active and not self.settings.get('panel_detached') and self.bubble.panel_page=='status')
     def card_surface_visible(self):
+        if self.game_hiding_panel():return False
         return (not self._desktop_hidden and not self._fullscreen_yielded and
                 (not self._focus_hidden or self.editing_while_focus_hidden()) and
                 (self.isVisible() or self._materials_missing or self.editing_while_focus_hidden() or not self.settings.get('character_visible',True)))
@@ -1216,7 +1219,7 @@ class DesktopPet(EnhancedPet):
         else:
             self.stop_walk();self.throwing=False;self.cancel_pointer();self.hide();self.tick.stop();self.pause_hidden_animation()
             if self._pending_material:self.apply_material()
-        game_hiding_panel=bool(getattr(self,'interactions',None) and self.interactions.game_hide.active and not self.settings.get('panel_detached') and self.bubble.panel_page=='status')
+        game_hiding_panel=self.game_hiding_panel()
         if not self._desktop_hidden and not game_hiding_panel and (not self._focus_hidden or self.editing_while_focus_hidden()) and (self.bubble.enabled or self.bubble.panel_page!='status'):
             self.bubble.show();self.position_bubble()
         else:self.bubble.hide()

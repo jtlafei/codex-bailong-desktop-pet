@@ -271,8 +271,18 @@ class DesktopPetInteractionIntegrationTests(unittest.TestCase):
         self.assertTrue(gh.should_pass_through())
         self.assertFalse(p.settings['mouse_through'])
         self.assertFalse(p.alpha_hit(p.width() // 2, p.height() // 2))
-        # Attached panel temporarily hidden without altering saved preference.
+        # Attached panel (including minimal floating quota ball) stays hidden even after quota/status redraws.
         self.assertTrue(p.settings['bubble'])
+        self.assertFalse(p.card_surface_visible())
+        self.assertFalse(p.bubble.isVisible())
+        prev_mode = p.bubble.bubble_mode
+        p.bubble.bubble_mode = 'minimal'
+        p.bubble.redraw()
+        settle(15)
+        self.assertFalse(p.bubble.isVisible())
+        p.bubble.bubble_mode = prev_mode
+        p.bubble.redraw()
+        settle(15)
         self.assertFalse(p.bubble.isVisible())
 
         # Trigger peek -> dedicated peekAnimation plays and mirrors cleanly when docked on left edge.
